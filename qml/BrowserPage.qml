@@ -63,6 +63,22 @@ Item {
         if (!web.item || home || !filePath) return
         web.item.printToPdf(filePath)
     }
+    function sendUyapReply(id, result) {
+        if (!web.item) return
+        const js = "window.__gezerUyapCevap && window.__gezerUyapCevap("
+            + JSON.stringify(id) + "," + JSON.stringify(result) + ");"
+        web.item.runJavaScript(js, WebEngineScript.MainWorld)
+    }
+    function repaintSurface() {
+        if (!web.item || home) return
+        web.item.visible = false
+        Qt.callLater(function() {
+            if (web.item) {
+                web.item.visible = true
+                web.item.update()
+            }
+        })
+    }
 
     function fillCredential(username, password, autoLogin, force) {
         if (!web.item) return
@@ -146,6 +162,21 @@ Item {
                             const payload = JSON.parse(message.slice("__GEZER_AVUKATOS__:".length))
                             page.hostWindow.handleAvukatosMessage(page, payload)
                         } catch (e) {}
+                    } else if (message.startsWith("__GEZER_UYAP__:")) {
+                        try {
+                            const payload = JSON.parse(message.slice("__GEZER_UYAP__:".length))
+                            page.hostWindow.handleUyapMessage(page, payload)
+                        } catch (e) {}
+                    }
+                }
+                onNavigationRequested: function(request) {
+                    if (request.isMainFrame && page.hostWindow.interceptUyapNavigation(page, request.url.toString())) {
+                        request.action = WebEngineNavigationRequest.IgnoreRequest
+                    }
+                }
+                onRenderProcessTerminated: function(terminationStatus, exitCode) {
+                    if (terminationStatus !== WebEngineView.NormalTerminationStatus) {
+                        Qt.callLater(function() { if (web.item) web.item.reload() })
                     }
                 }
                 onPermissionRequested: function(permissionRequest) {

@@ -5,6 +5,7 @@ fn main() {
         QmlModule::new("LifeOS.Gezer").qml_files([
             "qml/Main.qml",
             "qml/Theme.qml",
+            "qml/Icon.qml",
             "qml/ControlButton.qml",
             "qml/TabBar.qml",
             "qml/AddressBar.qml",

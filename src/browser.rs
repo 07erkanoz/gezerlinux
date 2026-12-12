@@ -370,34 +370,21 @@ fn format_ics_utc(ms: i64) -> String {
 }
 
 fn discover_extensions() -> Vec<String> {
-    let mut roots: Vec<PathBuf> = Vec::new();
-    if let Ok(exe) = env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            roots.push(dir.join("extensions"));
-        }
-    }
-    roots.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("extensions"));
-    roots.push(PathBuf::from("/usr/share/gezer/extensions"));
-    if let Some(cfg) = config_dir() {
-        roots.push(cfg.join("extensions"));
-    }
-
-    let mut seen_names = HashSet::new();
+    // Yalnız kullanıcının kendi yüklediği Chrome/Chromium MV3 uzantıları (~/.config/gezer/extensions)
+    // AvukatOS UYAP bağlantısı artık doğrudan Gezer'in yerleşik köprüsüyle çalışır.
     let mut found = Vec::new();
-    for root in roots {
-        let Ok(entries) = fs::read_dir(&root) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() && path.join("manifest.json").is_file() {
-                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                    if seen_names.insert(name.to_owned()) {
-                        if let Some(full) = path.to_str() {
-                            found.push(full.to_owned());
-                        }
-                    }
-                }
+    let Some(cfg) = config_dir() else {
+        return found;
+    };
+    let root = cfg.join("extensions");
+    let Ok(entries) = fs::read_dir(&root) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() && path.join("manifest.json").is_file() {
+            if let Some(full) = path.to_str() {
+                found.push(full.to_owned());
             }
         }
     }
@@ -857,8 +844,10 @@ mod tests {
     }
 
     #[test]
-    fn discovers_bundled_uyap_extension() {
-        let dirs = discover_extensions();
-        assert!(dirs.iter().any(|d| d.ends_with("/uyap")));
+    fn embeds_native_avukatos_and_uyap_bridge() {
+        let script = include_str!("scripts/avukatos_bridge.js");
+        assert!(script.contains("avukatos-uyap-v1"));
+        assert!(script.contains("dataset.avukatosUyap"));
+        assert!(script.contains("gezerAvukatos"));
     }
 }

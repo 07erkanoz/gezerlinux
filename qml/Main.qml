@@ -34,6 +34,7 @@ ApplicationWindow {
     property string pendingPermKind: ""
     property string pendingPermLabel: ""
     property int siteControlVersion: 0
+    property var uyapFlows: ({})
 
     readonly property var visibleTabs: tabs.filter(t => t && (t.spaceName === activeSpace || t.pinned))
     property var active: null
@@ -244,6 +245,168 @@ ApplicationWindow {
         }
         pendingPermission = null
         siteControlVersion++
+    }
+
+    function handleUyapMessage(sourcePage, msg) {
+        if (!sourcePage || !msg || !msg.id || !msg.action) return
+        const reply = (result) => sourcePage.sendUyapReply(msg.id, result)
+        const action = msg.action
+        const now = Date.now()
+        // Süresi dolmuş akışları temizle
+        for (const k in uyapFlows) {
+            if (uyapFlows[k] && uyapFlows[k].bitis <= now)
+                delete uyapFlows[k]
+        }
+
+        if (action === "ping") {
+            reply({
+                ok: true,
+                version: 1,
+                profiller: ["mobil", "web", "uets"],
+                surum: "0.3.0",
+                yetenekler: ["odak", "yakalama", "hata-kodu", "uets"],
+                tarayici: "gezer"
+            })
+            return
+        }
+
+        if (action === "start") {
+            const flow = msg.flow
+            if (!flow || !flow.flow_id || !flow.state || !flow.giris_url) {
+                reply({ ok: false, kod: "gecersiz", error: "Geçersiz giriş akışı." })
+                return
+            }
+            const girisUrl = String(flow.giris_url)
+            if (!girisUrl.startsWith("https://giris.turkiye.gov.tr/OAuth2AuthorizationServer/AuthorizationController")) {
+                reply({ ok: false, kod: "gecersiz", error: "Geçersiz e-Devlet giriş adresi." })
+                return
+            }
+            let profil = "web"
+            let callbackBase = "https://avukat.uyap.gov.tr/login.uyap"
+            if (girisUrl.includes("mobilws.uyap.gov.tr")) {
+                profil = "mobil"
+                callbackBase = "https://mobilws.uyap.gov.tr/portaldmz/avukat.html"
+            } else if (girisUrl.includes("api.etebligat.gov.tr")) {
+                profil = "uets"
+                callbackBase = "https://ptt.etebligat.gov.tr"
+            }
+            const bitis = Date.parse(flow.bitis) || (now + 10 * 60 * 1000)
+            const loginTab = addTab(girisUrl, false, false, false)
+            primary = sourcePage
+            secondary = loginTab
+            active = loginTab
+            arrange()
+            uyapFlows[flow.flow_id] = {
+                flowId: flow.flow_id,
+                state: String(flow.state),
+                profil: profil,
+                callbackBase: callbackBase,
+                girisUrl: girisUrl,
+                bitis: bitis,
+                sourcePage: sourcePage,
+                loginTab: loginTab,
+                callback: null,
+                error: null
+            }
+            reply({ ok: true, yakalama: "tam" })
+            return
+        }
+
+        const f = uyapFlows[msg.flowId]
+        if (!f || f.sourcePage !== sourcePage) {
+            reply({ ok: false, kod: "akis_yok", error: "Giriş akışı bulunamadı veya süresi doldu." })
+            return
+        }
+
+        if (action === "poll") {
+            const tabClosed = tabs.indexOf(f.loginTab) < 0
+            const durum = f.callback ? "alindi" : f.error ? "hata" : tabClosed ? "sekme_kapali" : "bekliyor"
+            const res = { ok: true, url: f.callback, durum: durum }
+            if (f.error) res.error = f.error
+            reply(res)
+            return
+        }
+
+        if (action === "focus") {
+            if (tabs.indexOf(f.loginTab) >= 0) {
+                selectPage(f.loginTab)
+                reply({ ok: true })
+            } else if (!f.callback) {
+                const reopened = addTab(f.girisUrl, false, false, false)
+                f.loginTab = reopened
+                primary = sourcePage
+                secondary = reopened
+                active = reopened
+                arrange()
+                reply({ ok: true, yenidenAcildi: true })
+            } else {
+                reply({ ok: true })
+            }
+            return
+        }
+
+        if (action === "finish" || action === "cancel") {
+            const done = (action === "finish" && f.callback !== null)
+            const lt = f.loginTab
+            delete uyapFlows[msg.flowId]
+            if (done && lt && tabs.indexOf(lt) >= 0) {
+                closeTab(lt)
+            }
+            reply({ ok: true })
+            return
+        }
+
+        reply({ ok: false, kod: "islem", error: "Geçersiz işlem." })
+    }
+
+    function queryParamFrom(urlStr, key) {
+        const qIdx = urlStr.indexOf("?")
+        if (qIdx < 0) return null
+        const qs = urlStr.slice(qIdx + 1).split("#")[0]
+        for (const part of qs.split("&")) {
+            const eq = part.indexOf("=")
+            const k = eq < 0 ? part : part.slice(0, eq)
+            if (decodeURIComponent(k) === key)
+                return eq < 0 ? "" : decodeURIComponent(part.slice(eq + 1).replace(/\+/g, " "))
+        }
+        return null
+    }
+
+    function interceptUyapNavigation(page, urlStr) {
+        if (!page || !urlStr) return false
+        for (const fid in uyapFlows) {
+            const f = uyapFlows[fid]
+            if (!f || f.loginTab !== page || f.callback !== null) continue
+            if (f.profil === "uets") {
+                if (urlStr.startsWith("https://ptt.etebligat.gov.tr")) {
+                    const st = queryParamFrom(urlStr, "state")
+                    if (st === f.state) {
+                        f.callback = "uets:" + f.state
+                        selectPage(f.sourcePage)
+                        showToast("UETS e-Devlet dönüşü alındı")
+                        return true
+                    }
+                }
+                continue
+            }
+            const baseOnly = urlStr.split("?")[0].split("#")[0]
+            if (baseOnly !== f.callbackBase) continue
+            const st = queryParamFrom(urlStr, "state")
+            const code = queryParamFrom(urlStr, "code")
+            const err = queryParamFrom(urlStr, "error")
+            if (!code && err && st === f.state) {
+                f.error = "e-Devlet girişi tamamlanmadı."
+                selectPage(f.sourcePage)
+                return true
+            }
+            if (code && st === f.state) {
+                f.callback = f.callbackBase + "?code=" + encodeURIComponent(code) + "&state=" + encodeURIComponent(st)
+                selectPage(f.sourcePage)
+                showToast("e-Devlet dönüşü alındı, AvukatOS bağlantıyı tamamlıyor")
+                return true
+            }
+        }
+        return false
     }
 
     function handleAvukatosMessage(sourcePage, msg) {
@@ -742,6 +905,17 @@ ApplicationWindow {
         initialized = true
     }
 
+    property int lastVisibility: Window.Windowed
+
+    onVisibilityChanged: function(vis) {
+        if (lastVisibility === Window.Minimized && vis !== Window.Minimized) {
+            if (primary) primary.repaintSurface()
+            if (secondary) secondary.repaintSurface()
+            window.requestUpdate()
+        }
+        lastVisibility = vis
+    }
+
     onClosing: saveNow()
     Component.onCompleted: {
         initProfile(privateProfile, false)
@@ -990,58 +1164,49 @@ ApplicationWindow {
         anchors.fill: parent
         spacing: 0
 
-        // Cam üst çubuk (Sekmeler + Adres çubuğu)
-        Rectangle {
-            color: ink.chrome
+        // İki katmanlı Opera / Chrome / Mica üst kabuk (Sekme şeridi + Araç çubuğu)
+        ColumnLayout {
             Layout.fillWidth: true
-            Layout.preferredHeight: 96
+            spacing: 0
 
-            // Üst kenar ince cam parıltısı
+            // 1. Satır: Yarı saydam Mica sekme şeridi (38px)
             Rectangle {
-                anchors { left: parent.left; right: parent.right; top: parent.top }
-                height: 1
-                color: ink.sheenTop
-            }
-            // Alt ayırıcı saç çizgisi
-            Rectangle {
-                anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
-                height: 1
-                color: ink.hairline
-            }
+                color: ink.tabStripBg
+                Layout.fillWidth: true
+                Layout.preferredHeight: 38
 
-            ColumnLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 8
-                anchors.rightMargin: 8
-                anchors.topMargin: 6
-                anchors.bottomMargin: 6
-                spacing: 5
+                Rectangle {
+                    anchors { left: parent.left; right: parent.right; top: parent.top }
+                    height: 1
+                    color: ink.sheenTop
+                }
 
-                // 1. Satır: Logo, Panel, Sekme Çubuğu, Tema ve Pencere Düğmeleri
                 RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 5
+                    anchors.fill: parent
+                    anchors.leftMargin: 6
+                    anchors.rightMargin: 6
+                    spacing: 4
 
                     ControlButton {
                         ink: ink
                         hint: "Ana sayfa"
-                        contentItem: Image { source: window.logoUrl; fillMode: Image.PreserveAspectFit }
-                        Layout.preferredWidth: 36
-                        Layout.preferredHeight: 34
+                        contentItem: Image { source: window.logoUrl; fillMode: Image.PreserveAspectFit; anchors.margins: 4; anchors.fill: parent }
+                        Layout.preferredWidth: 32
+                        Layout.preferredHeight: 30
                         onClicked: window.showHome()
                     }
                     ControlButton {
                         ink: ink
-                        text: "☰"
+                        iconName: "sidebar"
                         hint: window.panelOpen ? "Sol paneli kapat (Ctrl+B)" : "Sol paneli aç (Ctrl+B)"
                         chosen: window.panelOpen
                         onClicked: window.toggleSidebar()
                     }
-                    WindowDragArea { Layout.preferredWidth: 8; Layout.fillHeight: true }
+                    WindowDragArea { Layout.preferredWidth: 6; Layout.fillHeight: true }
 
                     TabBar {
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 38
+                        Layout.fillHeight: true
                         ink: ink
                         tabs: window.visibleTabs
                         activePage: window.active
@@ -1051,7 +1216,7 @@ ApplicationWindow {
                         logoUrl: window.logoUrl
                         onSelectRequested: page => window.selectPage(page)
                         onCloseRequested: page => window.closeTab(page)
-                        onNewTabRequested: window.addTab("", true, false)
+                        onNewTabRequested: window.addTab("", true, false, false)
                         onTogglePinRequested: page => window.togglePin(page)
                         onDuplicateRequested: page => window.duplicateTab(page)
                         onCloseOthersRequested: page => window.closeOtherTabs(page)
@@ -1069,44 +1234,59 @@ ApplicationWindow {
 
                     ControlButton {
                         ink: ink
-                        text: window.dark ? "☀" : "☾"
+                        iconName: window.dark ? "sun" : "moon"
                         hint: window.dark ? "Açık Mica tema" : "Karanlık cam tema"
                         onClicked: { window.dark = !window.dark; window.queueSave() }
                     }
-                    WindowDragArea { Layout.preferredWidth: 12; Layout.fillHeight: true }
+                    WindowDragArea { Layout.preferredWidth: 10; Layout.fillHeight: true }
 
                     RowLayout {
                         visible: window.visibility !== Window.FullScreen
                         spacing: 2
-                        ControlButton { ink: ink; text: "−"; hint: "Pencereyi küçült"; onClicked: window.showMinimized() }
+                        ControlButton { ink: ink; iconName: "minimize"; iconSize: 14; hint: "Küçült"; onClicked: window.showMinimized() }
                         ControlButton {
                             ink: ink
-                            text: window.visibility === Window.Maximized ? "❐" : "□"
-                            hint: window.visibility === Window.Maximized ? "Önceki boyuta dön" : "Pencereyi büyüt"
+                            iconName: window.visibility === Window.Maximized ? "restore" : "maximize"
+                            iconSize: 13
+                            hint: window.visibility === Window.Maximized ? "Önceki boyuta dön" : "Büyüt"
                             onClicked: window.toggleMaximized()
                         }
                         ControlButton {
                             ink: ink
-                            text: "×"
-                            textSize: 19
+                            iconName: "close"
+                            iconSize: 14
                             dangerHover: true
-                            hint: "Pencereyi kapat"
+                            hint: "Kapat"
                             onClicked: window.close()
                         }
                     }
                 }
+            }
 
-                // 2. Satır: Gezinme + Adres Çubuğu + Araçlar
+            // 2. Satır: Aktif sekmeyle bütünleşen araç çubuğu (44px)
+            Rectangle {
+                color: ink.toolbarBg
+                Layout.fillWidth: true
+                Layout.preferredHeight: 44
+
+                Rectangle {
+                    anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+                    height: 1
+                    color: ink.hairline
+                }
+
                 AddressBar {
                     id: addressBar
-                    Layout.fillWidth: true
+                    anchors.fill: parent
+                    anchors.leftMargin: 8
+                    anchors.rightMargin: 8
                     ink: ink
                     activePage: window.active
                     splitActive: window.secondary !== null
                     activeDownloadCount: window.activeDownloadCount
                     downloadProgress: window.aggregateDownloadProgress
                     savedCredCount: window.activeSiteCredentials.length
-                    loadedExtensions: window.loadedExtensions
+                    extensionCount: window.loadedExtensions.length
                     bookmarked: window.activeBookmarked
                     suggestions: window.addressSuggestions
                     onBackRequested: if (window.active) window.active.goBack()
@@ -1125,13 +1305,7 @@ ApplicationWindow {
                         siteControlsPopup.open()
                     }
                     onReaderModeRequested: if (window.active) window.active.toggleReaderMode()
-                    onExtensionClicked: ext => {
-                        if (ext && ext.popupUrl && ext.popupUrl.toString() !== "") {
-                            extensionPopup.extensionTitle = ext.name || "Uzantı"
-                            extensionPopup.popupUrl = ext.popupUrl
-                            extensionPopup.open()
-                        }
-                    }
+                    onExtensionsRequested: extensionsDrawer.open()
                 }
             }
         }
@@ -1313,6 +1487,7 @@ ApplicationWindow {
                 onNotesRequested: window.openNotes()
                 onDownloadsRequested: downloadsDrawer.open()
                 onVaultRequested: window.openVault()
+                onExtensionsRequested: extensionsDrawer.open()
             }
 
             Item {
@@ -2311,6 +2486,108 @@ ApplicationWindow {
                             color: ink.accent
                             font.pixelSize: 11
                             font.weight: Font.DemiBold
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Chrome Uzantıları Çekmecesi (İsteğe bağlı MV3 uzantı yükleme)
+    FolderDialog {
+        id: extensionFolderDialog
+        title: "Chrome / Chromium uzantı klasörü seç (manifest.json içeren)"
+        onAccepted: {
+            const raw = selectedFolder.toString()
+            const localPath = raw.startsWith("file://") ? decodeURIComponent(raw.slice(7)) : raw
+            if (window.normalProfile && window.normalProfile.extensionManager && localPath) {
+                window.normalProfile.extensionManager.loadExtension(localPath)
+                window.showToast("Uzantı yükleniyor…")
+            }
+        }
+    }
+
+    Drawer {
+        id: extensionsDrawer
+        edge: Qt.RightEdge
+        width: Math.min(420, window.width)
+        height: window.height
+        background: Rectangle { color: ink.card; border.color: ink.border }
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: 18
+            spacing: 12
+            RowLayout {
+                Layout.fillWidth: true
+                Icon { name: "extensions"; size: 18; color: ink.accent }
+                Label { text: "Uzantılar"; color: ink.text; font.pixelSize: 18; font.weight: Font.DemiBold; Layout.fillWidth: true }
+                ControlButton { ink: ink; iconName: "plus"; text: "Yükle"; hint: "Paketlenmemiş Chrome uzantısı yükle"; onClicked: extensionFolderDialog.open() }
+                ControlButton { ink: ink; iconName: "close"; onClicked: extensionsDrawer.close() }
+            }
+
+            // Yerleşik AvukatOS & UYAP köprüsü kartı
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: 64
+                radius: 11
+                color: ink.accentSoft
+                border.color: ink.accent
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.margins: 12
+                    spacing: 10
+                    Icon { name: "shield"; size: 18; color: ink.accent }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        Label { text: "AvukatOS & UYAP Bağlantısı"; color: ink.text; font.pixelSize: 13; font.weight: Font.DemiBold }
+                        Label { text: "Yerleşik ve etkin (eklenti gerekmez)"; color: ink.muted; font.pixelSize: 11 }
+                    }
+                }
+            }
+
+            Label {
+                visible: window.loadedExtensions.length === 0
+                text: "Yüklü ek Chrome uzantısı yok. \"Yükle\" ile manifest.json içeren bir uzantı klasörü ekleyebilirsin."
+                color: ink.muted
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+                font.pixelSize: 13
+            }
+
+            ListView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                spacing: 8
+                clip: true
+                model: window.loadedExtensions
+                delegate: Rectangle {
+                    required property var modelData
+                    width: ListView.view.width
+                    height: 62
+                    radius: 11
+                    color: ink.panel
+                    border.color: ink.hairline
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        spacing: 8
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Label { text: modelData.name || "Uzantı"; color: ink.text; font.pixelSize: 13; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
+                            Label { text: modelData.description || ""; color: ink.muted; font.pixelSize: 11; elide: Text.ElideRight; Layout.fillWidth: true }
+                        }
+                        ControlButton {
+                            ink: ink
+                            visible: !!(modelData.popupUrl && modelData.popupUrl.toString() !== "")
+                            text: "Aç"
+                            onClicked: {
+                                extensionsDrawer.close()
+                                extensionPopup.extensionTitle = modelData.name || "Uzantı"
+                                extensionPopup.popupUrl = modelData.popupUrl
+                                extensionPopup.open()
+                            }
                         }
                     }
                 }
