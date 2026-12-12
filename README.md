@@ -44,3 +44,15 @@ Kaynak depodan derleme ve paketleme
 cargo run --locked
 makepkg
 ```
+
+## Yeni sürüm yayımlamak
+
+Gezer, LifeOS Mağaza'da `lifeos-gezer` paketi olarak bulunur ve bu depodaki `vX.Y.Z` etiketlerinden derlenir.
+
+```bash
+tools/surum.sh 0.5.1
+```
+
+Bu komut sürümü yazar, commit eder, `v0.5.1` etiketini koyar ve gönderir. LifeOS paket deposundaki "Gezer sürümü"
+işi yeni etiketi 20 dakika içinde bulur, paketi derletip imzalar. Kurulu bilgisayarlar güncellemeyi Mağaza'nın
+Güncellemeler bölümünden (ya da `pacman -Syu` ile) alır.
