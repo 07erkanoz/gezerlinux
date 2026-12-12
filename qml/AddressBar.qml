@@ -10,6 +10,8 @@ RowLayout {
     property bool splitActive: false
     property int activeDownloadCount: 0
     property real downloadProgress: 0
+    property int savedCredCount: 0
+    property var loadedExtensions: []
 
     signal backRequested()
     signal forwardRequested()
@@ -17,6 +19,8 @@ RowLayout {
     signal navigateRequested(string input)
     signal splitToggled()
     signal downloadsRequested()
+    signal vaultRequested()
+    signal extensionClicked(var ext)
 
     spacing: 5
 
@@ -142,6 +146,31 @@ RowLayout {
             width: parent.width * (bar.progress / 100.0)
             Behavior on width { NumberAnimation { duration: 140; easing.type: Easing.OutQuad } }
         }
+    }
+
+    // Yüklü uzantılar (ör. AvukatOS UYAP)
+    Repeater {
+        model: bar.loadedExtensions
+        ControlButton {
+            required property var modelData
+            ink: bar.ink
+            text: "⚖"
+            hint: modelData.name || "Uzantı"
+            chosen: true
+            onClicked: bar.extensionClicked(modelData)
+        }
+    }
+
+    // Şifre kasası / otomatik doldurma düğmesi
+    ControlButton {
+        ink: bar.ink
+        text: bar.savedCredCount > 0 ? ("🔑 " + bar.savedCredCount) : "🔑"
+        textSize: bar.savedCredCount > 0 ? 13 : 16
+        hint: bar.savedCredCount > 0
+              ? ("Bu site için " + bar.savedCredCount + " kayıtlı giriş — tıklayıp doldur veya yönet")
+              : "Şifre kasası"
+        chosen: bar.savedCredCount > 0
+        onClicked: bar.vaultRequested()
     }
 
     ControlButton {

@@ -1,4 +1,5 @@
 mod browser;
+mod vault;
 
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};
 use std::process::ExitCode;

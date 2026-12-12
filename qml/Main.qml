@@ -31,6 +31,17 @@ ApplicationWindow {
     property var primary: null
     property var secondary: null
     property var downloads: []
+    property var loadedExtensions: []
+    property int vaultVersion: 0
+    property var pendingSave: null
+    property var allVaultMeta: []
+
+    readonly property var activeSiteCredentials: {
+        const _v = vaultVersion
+        if (!active || !active.address) return []
+        try { return JSON.parse(browser.vault_for_origin(active.address)) }
+        catch (e) { return [] }
+    }
 
     readonly property url logoUrl: browser.logo()
     readonly property url wallpaperUrl: browser.wallpaper()
@@ -84,6 +95,56 @@ ApplicationWindow {
         shortcutName.clear()
         shortcutAddress.clear()
         shortcutDialog.open()
+    }
+
+    function refreshVault() {
+        vaultVersion++
+        try { allVaultMeta = JSON.parse(browser.vault_list_all()) }
+        catch (e) { allVaultMeta = [] }
+    }
+
+    function openVault() {
+        refreshVault()
+        vaultDrawer.open()
+    }
+
+    function tryAutofillPage(page) {
+        if (!page || !page.address || testing) return
+        try {
+            const creds = JSON.parse(browser.vault_for_origin(page.address))
+            if (creds.length > 0) {
+                const chosen = creds.find(c => c.autoLogin) || creds[0]
+                page.fillCredential(chosen.username, chosen.password, chosen.autoLogin, false)
+            }
+        } catch (e) {}
+    }
+
+    function handleCapturedCredential(payload) {
+        if (!payload || !payload.origin || !payload.username || !payload.password || testing)
+            return
+        const action = browser.vault_prompt_action(payload.origin, payload.username, payload.password)
+        if (action === "save" || action === "update") {
+            pendingSave = {
+                action: action,
+                origin: payload.origin,
+                username: payload.username,
+                password: payload.password,
+                autoLogin: true
+            }
+        }
+    }
+
+    function acceptPendingSave() {
+        if (!pendingSave) return
+        browser.vault_save(pendingSave.origin, pendingSave.username, pendingSave.password, pendingSave.autoLogin)
+        pendingSave = null
+        refreshVault()
+    }
+
+    function neverSavePending() {
+        if (!pendingSave) return
+        browser.vault_never_save(pendingSave.origin)
+        pendingSave = null
     }
 
     function removeCustomShortcut(address) {
@@ -372,24 +433,60 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+8"; onActivated: window.switchTabByNumber(8) }
     Shortcut { sequence: "Ctrl+9"; onActivated: window.switchTabByNumber(9) }
 
-    // Chromium profili + Smart Scroll kullanıcı betiği
+    // Chromium profili + Smart Scroll + Otomatik Doldurma + Gömülü Uzantılar
     WebEngineProfile {
         id: normalProfile
         storageName: "gezer"
         offTheRecord: window.testing
         Component.onCompleted: {
-            const s = WebEngine.script()
-            s.name = "gezer-smart-scroll"
-            s.injectionPoint = WebEngineScript.DocumentReady
-            s.worldId = WebEngineScript.ApplicationWorld
-            s.runsOnSubFrames = true
-            s.sourceCode = browser.smart_scroll_script()
-            userScripts.insert(s)
+            const scrollScript = WebEngine.script()
+            scrollScript.name = "gezer-smart-scroll"
+            scrollScript.injectionPoint = WebEngineScript.DocumentReady
+            scrollScript.worldId = WebEngineScript.ApplicationWorld
+            scrollScript.runsOnSubFrames = true
+            scrollScript.sourceCode = browser.smart_scroll_script()
+            userScripts.insert(scrollScript)
+
+            const fillScript = WebEngine.script()
+            fillScript.name = "gezer-autofill"
+            fillScript.injectionPoint = WebEngineScript.DocumentReady
+            fillScript.worldId = WebEngineScript.ApplicationWorld
+            fillScript.runsOnSubFrames = true
+            fillScript.sourceCode = browser.autofill_script()
+            userScripts.insert(fillScript)
+
+            if (!window.testing && extensionManager) {
+                try {
+                    const dirs = JSON.parse(browser.bundled_extension_dirs())
+                    for (const dir of dirs)
+                        extensionManager.loadExtension(dir)
+                } catch (e) {}
+            }
         }
         onDownloadRequested: function(request) {
             window.downloads = [request].concat(window.downloads)
             request.accept()
             downloadsDrawer.open()
+        }
+    }
+
+    Connections {
+        target: normalProfile.extensionManager
+        function onLoadFinished(ext) {
+            if (!ext || ext.error) {
+                if (ext && ext.error)
+                    console.warn("Uzantı yüklenemedi:", ext.path, ext.error)
+                return
+            }
+            if (!ext.isEnabled)
+                normalProfile.extensionManager.setExtensionEnabled(ext, true)
+            const filtered = window.loadedExtensions.filter(item => item.id !== ext.id)
+            window.loadedExtensions = filtered.concat({
+                id: ext.id,
+                name: ext.name,
+                description: ext.description,
+                popupUrl: ext.actionPopupUrl
+            })
         }
     }
 
@@ -567,12 +664,90 @@ ApplicationWindow {
                     splitActive: window.secondary !== null
                     activeDownloadCount: window.activeDownloadCount
                     downloadProgress: window.aggregateDownloadProgress
+                    savedCredCount: window.activeSiteCredentials.length
+                    loadedExtensions: window.loadedExtensions
                     onBackRequested: if (window.active) window.active.goBack()
                     onForwardRequested: if (window.active) window.active.goForward()
                     onReloadRequested: if (window.active) window.active.reload()
                     onNavigateRequested: input => window.go(window.active, input)
                     onSplitToggled: window.toggleSplit()
                     onDownloadsRequested: downloadsDrawer.open()
+                    onVaultRequested: window.openVault()
+                    onExtensionClicked: ext => {
+                        if (ext && ext.popupUrl && ext.popupUrl.toString() !== "") {
+                            extensionPopup.extensionTitle = ext.name || "Uzantı"
+                            extensionPopup.popupUrl = ext.popupUrl
+                            extensionPopup.open()
+                        }
+                    }
+                }
+            }
+        }
+
+        // Şifre kaydet / güncelle cam çubuğu
+        Rectangle {
+            visible: window.pendingSave !== null
+            Layout.fillWidth: true
+            Layout.preferredHeight: visible ? 48 : 0
+            color: ink.card
+            clip: true
+
+            Rectangle {
+                anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+                height: 1
+                color: ink.hairline
+            }
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 16
+                anchors.rightMargin: 12
+                spacing: 10
+
+                Label {
+                    text: "🔑"
+                    font.pixelSize: 16
+                }
+                Label {
+                    Layout.fillWidth: true
+                    color: ink.text
+                    font.pixelSize: 13
+                    elide: Text.ElideRight
+                    text: window.pendingSave
+                          ? (window.siteFor(window.pendingSave.origin) + " için \"" + window.pendingSave.username + "\" şifresi "
+                             + (window.pendingSave.action === "update" ? "güncellensin mi?" : "kaydedilsin mi?"))
+                          : ""
+                }
+                CheckBox {
+                    id: autoLoginCheck
+                    text: "Otomatik giriş"
+                    checked: !!(window.pendingSave && window.pendingSave.autoLogin)
+                    onToggled: if (window.pendingSave) window.pendingSave.autoLogin = checked
+                    contentItem: Label {
+                        leftPadding: autoLoginCheck.indicator.width + 6
+                        text: autoLoginCheck.text
+                        color: ink.text
+                        font.pixelSize: 13
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+                ControlButton {
+                    ink: ink
+                    chosen: true
+                    text: window.pendingSave && window.pendingSave.action === "update" ? "Güncelle" : "Kaydet"
+                    onClicked: window.acceptPendingSave()
+                }
+                ControlButton {
+                    ink: ink
+                    text: "Asla"
+                    hint: "Bu site için bir daha sorma"
+                    onClicked: window.neverSavePending()
+                }
+                ControlButton {
+                    ink: ink
+                    text: "×"
+                    hint: "Kapat"
+                    onClicked: window.pendingSave = null
                 }
             }
         }
@@ -599,6 +774,7 @@ ApplicationWindow {
                 }
                 onHomeRequested: window.showHome()
                 onDownloadsRequested: downloadsDrawer.open()
+                onVaultRequested: window.openVault()
             }
 
             SplitView {
@@ -719,6 +895,249 @@ ApplicationWindow {
                             onClicked: downloadRow.modelData.isPaused ? downloadRow.modelData.resume() : downloadRow.modelData.pause()
                         }
                         ControlButton { ink: ink; text: "İptal et"; onClicked: downloadRow.modelData.cancel() }
+                    }
+                }
+            }
+        }
+    }
+
+    // Uzantı Popup'ı (AvukatOS UYAP vb.)
+    Popup {
+        id: extensionPopup
+        property string extensionTitle: ""
+        property url popupUrl
+        x: Math.max(12, window.width - width - 16)
+        y: 100
+        width: 380
+        height: 460
+        padding: 0
+        modal: false
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+        background: Rectangle {
+            radius: 14
+            color: ink.card
+            border.color: ink.border
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 0
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.margins: 10
+                Label {
+                    Layout.fillWidth: true
+                    text: extensionPopup.extensionTitle
+                    color: ink.text
+                    font.pixelSize: 14
+                    font.weight: Font.DemiBold
+                    elide: Text.ElideRight
+                }
+                ControlButton {
+                    ink: ink
+                    text: "×"
+                    onClicked: extensionPopup.close()
+                }
+            }
+            Rectangle { Layout.fillWidth: true; height: 1; color: ink.hairline }
+            Loader {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                active: extensionPopup.opened && extensionPopup.popupUrl.toString() !== ""
+                sourceComponent: WebEngineView {
+                    profile: normalProfile
+                    url: extensionPopup.popupUrl
+                    backgroundColor: ink.card
+                }
+            }
+        }
+    }
+
+    // Şifre Kasası Çekmecesi
+    Drawer {
+        id: vaultDrawer
+        edge: Qt.RightEdge
+        width: Math.min(440, window.width)
+        height: window.height
+        background: Rectangle { color: ink.card; border.color: ink.border }
+
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: 18
+            spacing: 12
+
+            RowLayout {
+                Layout.fillWidth: true
+                Label {
+                    text: "🔑  Şifre kasası"
+                    color: ink.text
+                    font.pixelSize: 19
+                    font.weight: Font.DemiBold
+                    Layout.fillWidth: true
+                }
+                ControlButton { ink: ink; text: "×"; hint: "Kapat"; onClicked: vaultDrawer.close() }
+            }
+
+            // Aktif site için hızlı doldurma bölümü
+            ColumnLayout {
+                visible: window.activeSiteCredentials.length > 0
+                Layout.fillWidth: true
+                spacing: 8
+
+                Label {
+                    text: "Bu site için kayıtlı girişler"
+                    color: ink.accent
+                    font.pixelSize: 13
+                    font.weight: Font.DemiBold
+                }
+
+                Repeater {
+                    model: window.activeSiteCredentials
+                    Rectangle {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        implicitHeight: 54
+                        radius: 11
+                        color: ink.panel
+                        border.color: ink.border
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 8
+                            spacing: 8
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Label {
+                                    text: modelData.username
+                                    color: ink.text
+                                    font.pixelSize: 14
+                                    font.weight: Font.DemiBold
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+                                Label {
+                                    text: modelData.autoLogin ? "Otomatik giriş açık" : "Yalnızca doldur"
+                                    color: ink.muted
+                                    font.pixelSize: 12
+                                }
+                            }
+                            ControlButton {
+                                ink: ink
+                                chosen: true
+                                text: "Doldur"
+                                onClicked: {
+                                    if (window.active)
+                                        window.active.fillCredential(modelData.username, modelData.password, false, true)
+                                    vaultDrawer.close()
+                                }
+                            }
+                            ControlButton {
+                                ink: ink
+                                text: "Giriş yap"
+                                onClicked: {
+                                    if (window.active)
+                                        window.active.fillCredential(modelData.username, modelData.password, true, true)
+                                    vaultDrawer.close()
+                                }
+                            }
+                        }
+                    }
+                }
+                Rectangle { Layout.fillWidth: true; height: 1; color: ink.hairline }
+            }
+
+            // Arama kutusu
+            TextField {
+                id: vaultSearch
+                Layout.fillWidth: true
+                Layout.preferredHeight: 36
+                placeholderText: "Site veya kullanıcı adı ara…"
+                placeholderTextColor: ink.muted
+                color: ink.text
+                font.pixelSize: 14
+                leftPadding: 12
+                background: Rectangle { radius: 10; color: ink.inputBg; border.color: ink.border }
+            }
+
+            Label {
+                visible: window.allVaultMeta.length === 0
+                text: "Henüz kayıtlı şifre yok. Bir siteye giriş yaptığında Gezer kaydetmeni önerecek."
+                color: ink.muted
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+                font.pixelSize: 13
+            }
+
+            ListView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                spacing: 8
+                clip: true
+                model: {
+                    const q = vaultSearch.text.trim().toLowerCase()
+                    if (!q) return window.allVaultMeta
+                    return window.allVaultMeta.filter(item =>
+                        item.origin.toLowerCase().includes(q) || item.username.toLowerCase().includes(q))
+                }
+                delegate: Rectangle {
+                    id: vaultRow
+                    required property var modelData
+                    width: ListView.view.width
+                    height: 62
+                    radius: 11
+                    color: ink.panel
+                    border.color: ink.hairline
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 8
+                        spacing: 8
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Label {
+                                text: window.siteFor(vaultRow.modelData.origin)
+                                color: ink.text
+                                font.pixelSize: 14
+                                font.weight: Font.DemiBold
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                            Label {
+                                text: vaultRow.modelData.username
+                                color: ink.muted
+                                font.pixelSize: 12
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                        }
+
+                        ControlButton {
+                            ink: ink
+                            text: vaultRow.modelData.autoLogin ? "Oto: Açık" : "Oto: Kapalı"
+                            chosen: vaultRow.modelData.autoLogin
+                            hint: "Bu sitede otomatik girişi aç/kapat"
+                            onClicked: {
+                                browser.vault_set_auto_login(vaultRow.modelData.id, !vaultRow.modelData.autoLogin)
+                                window.refreshVault()
+                            }
+                        }
+
+                        ControlButton {
+                            ink: ink
+                            text: "🗑"
+                            dangerHover: true
+                            hint: "Kaydı sil"
+                            onClicked: {
+                                browser.vault_delete(vaultRow.modelData.id)
+                                window.refreshVault()
+                            }
+                        }
                     }
                 }
             }

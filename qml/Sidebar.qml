@@ -15,6 +15,7 @@ Rectangle {
     signal toggleSplitRequested()
     signal homeRequested()
     signal downloadsRequested()
+    signal vaultRequested()
 
     property real panelWidth: open ? 232 : 0
     Layout.fillHeight: true
@@ -113,6 +114,13 @@ Rectangle {
                 alignLeft: true
                 text: "⌂  Ana sayfa"
                 onClicked: sidebar.homeRequested()
+            }
+            ControlButton {
+                ink: sidebar.ink
+                Layout.fillWidth: true
+                alignLeft: true
+                text: "🔑  Şifre kasası"
+                onClicked: sidebar.vaultRequested()
             }
             ControlButton {
                 ink: sidebar.ink

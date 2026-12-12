@@ -1,3 +1,4 @@
+use crate::vault::VaultStore;
 use cxx_qt_lib::QString;
 use serde::{Deserialize, Serialize};
 use std::{env, fs, io::Write, path::PathBuf, pin::Pin};
@@ -33,6 +34,35 @@ mod ffi {
         fn wallpaper(self: &Browser) -> QString;
         #[qinvokable]
         fn smart_scroll_script(self: &Browser) -> QString;
+        #[qinvokable]
+        fn autofill_script(self: &Browser) -> QString;
+        #[qinvokable]
+        fn bundled_extension_dirs(self: &Browser) -> QString;
+        #[qinvokable]
+        fn vault_for_origin(self: &Browser, url: &QString) -> QString;
+        #[qinvokable]
+        fn vault_list_all(self: &Browser) -> QString;
+        #[qinvokable]
+        fn vault_prompt_action(
+            self: &Browser,
+            url: &QString,
+            username: &QString,
+            password: &QString,
+        ) -> QString;
+        #[qinvokable]
+        fn vault_save(
+            self: Pin<&mut Browser>,
+            url: &QString,
+            username: &QString,
+            password: &QString,
+            auto_login: bool,
+        ) -> bool;
+        #[qinvokable]
+        fn vault_set_auto_login(self: Pin<&mut Browser>, id: &QString, enabled: bool) -> bool;
+        #[qinvokable]
+        fn vault_delete(self: Pin<&mut Browser>, id: &QString) -> bool;
+        #[qinvokable]
+        fn vault_never_save(self: Pin<&mut Browser>, url: &QString) -> bool;
         #[qinvokable]
         fn initial_page(self: &Browser) -> QString;
         #[qinvokable]
@@ -132,8 +162,51 @@ fn config_base() -> Option<PathBuf> {
     base.or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
 }
 
+fn config_dir() -> Option<PathBuf> {
+    Some(config_base()?.join("gezer"))
+}
+
 fn session_path() -> Option<PathBuf> {
-    Some(config_base()?.join("gezer").join("session.json"))
+    Some(config_dir()?.join("session.json"))
+}
+
+fn vault_store() -> Option<VaultStore> {
+    Some(VaultStore::new(config_dir()?))
+}
+
+fn discover_extensions() -> Vec<String> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            roots.push(dir.join("extensions"));
+        }
+    }
+    roots.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("extensions"));
+    roots.push(PathBuf::from("/usr/share/gezer/extensions"));
+    if let Some(cfg) = config_dir() {
+        roots.push(cfg.join("extensions"));
+    }
+
+    let mut seen_names = std::collections::HashSet::new();
+    let mut found = Vec::new();
+    for root in roots {
+        let Ok(entries) = fs::read_dir(&root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() && path.join("manifest.json").is_file() {
+                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    if seen_names.insert(name.to_owned()) {
+                        if let Some(full) = path.to_str() {
+                            found.push(full.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    found
 }
 
 fn detect_wallpaper() -> String {
@@ -223,6 +296,74 @@ impl ffi::Browser {
         QString::from(include_str!("scripts/smart_scroll.js"))
     }
 
+    fn autofill_script(&self) -> QString {
+        QString::from(include_str!("scripts/autofill.js"))
+    }
+
+    fn bundled_extension_dirs(&self) -> QString {
+        let dirs = discover_extensions();
+        QString::from(serde_json::to_string(&dirs).unwrap_or_else(|_| "[]".into()).as_str())
+    }
+
+    fn vault_for_origin(&self, url: &QString) -> QString {
+        let list = vault_store()
+            .map(|s| s.for_origin(&url.to_string()))
+            .unwrap_or_default();
+        QString::from(serde_json::to_string(&list).unwrap_or_else(|_| "[]".into()).as_str())
+    }
+
+    fn vault_list_all(&self) -> QString {
+        let list = vault_store().map(|s| s.list_meta()).unwrap_or_default();
+        QString::from(serde_json::to_string(&list).unwrap_or_else(|_| "[]".into()).as_str())
+    }
+
+    fn vault_prompt_action(
+        &self,
+        url: &QString,
+        username: &QString,
+        password: &QString,
+    ) -> QString {
+        let action = vault_store()
+            .map(|s| {
+                s.prompt_action(
+                    &url.to_string(),
+                    &username.to_string(),
+                    &password.to_string(),
+                )
+            })
+            .unwrap_or("none");
+        QString::from(action)
+    }
+
+    fn vault_save(
+        self: Pin<&mut Self>,
+        url: &QString,
+        username: &QString,
+        password: &QString,
+        auto_login: bool,
+    ) -> bool {
+        vault_store().is_some_and(|s| {
+            s.save(
+                &url.to_string(),
+                &username.to_string(),
+                &password.to_string(),
+                auto_login,
+            )
+        })
+    }
+
+    fn vault_set_auto_login(self: Pin<&mut Self>, id: &QString, enabled: bool) -> bool {
+        vault_store().is_some_and(|s| s.set_auto_login(&id.to_string(), enabled))
+    }
+
+    fn vault_delete(self: Pin<&mut Self>, id: &QString) -> bool {
+        vault_store().is_some_and(|s| s.delete(&id.to_string()))
+    }
+
+    fn vault_never_save(self: Pin<&mut Self>, url: &QString) -> bool {
+        vault_store().is_some_and(|s| s.add_never_save(&url.to_string()))
+    }
+
     fn initial_page(&self) -> QString {
         let page = env::args().skip(1).find(|arg| !arg.starts_with('-'));
         QString::from(
@@ -271,5 +412,11 @@ mod tests {
         assert_eq!(session.pinned_count, 2);
         assert_eq!(session.split, None);
         assert!(session.workspaces.is_empty());
+    }
+
+    #[test]
+    fn discovers_bundled_uyap_extension() {
+        let dirs = discover_extensions();
+        assert!(dirs.iter().any(|d| d.ends_with("/uyap")));
     }
 }

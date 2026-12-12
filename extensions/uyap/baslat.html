@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AvukatOS — e-Devlet girişine hazırlanıyor</title>
+  <link rel="icon" href="icons/icon32.png">
+  <link rel="stylesheet" href="sayfa.css">
+</head>
+<body class="sayfa">
+  <main class="kart">
+    <div class="bas"><img src="icons/icon48.png" alt=""><span>AvukatOS UYAP Bağlantısı</span></div>
+    <h1>e-Devlet girişine hazırlanıyor</h1>
+    <p id="profil" class="g">UYAP bağlantısı</p>
+    <section class="izin-kutu">
+      <h2>Dönüşü her seferinde otomatik almak için bir kez izin gerekiyor</h2>
+      <p>Girişten sonra e-Devlet sizi UYAP'ın dönüş adresine gönderir. Eklenti bu adresi
+        sayfa yüklenmeden yakalayıp AvukatOS'a aktarabilmek için yalnız şu iki adrese
+        erişim ister:</p>
+      <ul class="adresler">
+        <li>avukat.uyap.gov.tr/login.uyap</li>
+        <li>mobilws.uyap.gov.tr/portaldmz/avukat.html</li>
+      </ul>
+      <p class="g">UYAP'ta açtığınız sayfaların içeriği okunmaz; izin yalnız bu dönüş için,
+        yalnız eklentinin açtığı giriş sekmesinde kullanılır. Chrome onayınızı soracak.</p>
+    </section>
+    <div class="eylem">
+      <button id="izin" type="button" class="dolu">İzin ver ve devam et</button>
+      <button id="izinsiz" type="button" class="sade">İzin vermeden devam et</button>
+    </div>
+    <p id="hata" class="kucuk" hidden></p>
+  </main>
+  <script type="module" src="baslat.js"></script>
+</body>
+</html>

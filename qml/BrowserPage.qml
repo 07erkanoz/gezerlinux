@@ -41,6 +41,16 @@ Item {
     function stop() { if (web.item && loading) web.item.stop() }
     function toggleMute() { if (web.item) web.item.audioMuted = !web.item.audioMuted }
 
+    function fillCredential(username, password, autoLogin, force) {
+        if (!web.item) return
+        const js = "window.__gezerFill && window.__gezerFill("
+            + JSON.stringify(username) + ","
+            + JSON.stringify(password) + ","
+            + (autoLogin ? "true" : "false") + ","
+            + (force ? "true" : "false") + ");"
+        web.item.runJavaScript(js, WebEngineScript.ApplicationWorld)
+    }
+
     function adopt(request) {
         address = request.requestedUrl.toString()
         home = false
@@ -78,8 +88,18 @@ Item {
             settings.unknownUrlSchemePolicy: WebEngineSettings.DisallowUnknownUrlSchemes
 
             onLoadingChanged: function(request) {
-                if (request.status === WebEngineView.LoadSucceededStatus)
+                if (request.status === WebEngineView.LoadSucceededStatus) {
                     thumbnailTimer.restart()
+                    page.hostWindow.tryAutofillPage(page)
+                }
+            }
+            onJavaScriptConsoleMessage: function(level, message, lineNumber, sourceID) {
+                if (message && message.startsWith("__GEZER_CRED__:")) {
+                    try {
+                        const payload = JSON.parse(message.slice("__GEZER_CRED__:".length))
+                        page.hostWindow.handleCapturedCredential(payload)
+                    } catch (e) {}
+                }
             }
             onUrlChanged: {
                 const value = url.toString()

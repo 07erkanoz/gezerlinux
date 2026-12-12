@@ -1,0 +1,67 @@
+{
+  "manifest_version": 3,
+  "name": "AvukatOS UYAP Bağlantısı",
+  "version": "0.3.0",
+  "minimum_chrome_version": "112",
+  "description": "AvukatOS'tan başlatılan e-Devlet UYAP ve UETS girişlerini otomatik tamamlar.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "AvukatOS UYAP Bağlantısı",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png"
+    }
+  },
+  "permissions": [
+    "storage",
+    "webNavigation",
+    "alarms",
+    "scripting",
+    "declarativeNetRequestWithHostAccess"
+  ],
+  "host_permissions": [
+    "https://avukatos.com.tr/*",
+    "https://www.avukatos.com.tr/*"
+  ],
+  "optional_host_permissions": [
+    "https://avukat.uyap.gov.tr/login.uyap*",
+    "https://mobilws.uyap.gov.tr/portaldmz/avukat.html*",
+    "https://ptt.etebligat.gov.tr/*"
+  ],
+  "background": {
+    "service_worker": "worker.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://avukatos.com.tr/*",
+        "https://www.avukatos.com.tr/*"
+      ],
+      "js": [
+        "bridge.js"
+      ],
+      "run_at": "document_start"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "donus.html"
+      ],
+      "matches": [
+        "https://giris.turkiye.gov.tr/*",
+        "https://avukat.uyap.gov.tr/*",
+        "https://mobilws.uyap.gov.tr/*",
+        "https://api.etebligat.gov.tr/*",
+        "https://ptt.etebligat.gov.tr/*"
+      ]
+    }
+  ]
+}

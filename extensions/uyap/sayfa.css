@@ -1,0 +1,155 @@
+/* AvukatOS UYAP Bağlantısı — eklenti sayfaları (dönüş, izin, açılır pencere).
+   Renkler web uygulamasının jetonlarından (web/src/styles.css); eklenti
+   sayfası uygulamanın `data-tema`sını okuyamadığı için tema sistemden gelir. */
+:root {
+  color-scheme: light;
+  --beyaz: #fdfcfa;
+  --kagit: #ffffff;
+  --dolgu: #f2f1ee;
+  --murekkep: #16150f;
+  --murekkep-2: #6b6960;
+  --murekkep-3: #9a978d;
+  --cizgi: rgba(22, 21, 15, 0.09);
+  --vurgu: #1a56db;
+  --vurgu-yumusak: #eff4ff;
+  --basari: #157a52;
+  --basari-yumusak: #eaf7f1;
+  --uyari: #97600d;
+  --uyari-yumusak: #fdf4e6;
+  --tehlike: #c0322b;
+  --tehlike-yumusak: #fdf0ef;
+  --golge: 0 1px 2px rgba(15, 15, 16, 0.04), 0 12px 32px rgba(15, 15, 16, 0.1);
+  --sans: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --beyaz: #131211;
+    --kagit: #1a1917;
+    --dolgu: #201f1c;
+    --murekkep: #f3f1ec;
+    --murekkep-2: #a09d94;
+    --murekkep-3: #6f6c64;
+    --cizgi: rgba(255, 255, 255, 0.09);
+    --vurgu: #7ba3f5;
+    --vurgu-yumusak: #16224a;
+    --basari: #5fc79b;
+    --basari-yumusak: #0e2b21;
+    --uyari: #e0ab5a;
+    --uyari-yumusak: #2e2110;
+    --tehlike: #ef8a83;
+    --tehlike-yumusak: #341614;
+    --golge: 0 1px 2px rgba(0, 0, 0, 0.4), 0 12px 32px rgba(0, 0, 0, 0.5);
+  }
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  font-family: var(--sans);
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--murekkep);
+  background: var(--beyaz);
+}
+
+/* ── Tam sayfa (dönüş / izin) ─────────────────────────────────────────── */
+body.sayfa {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px 16px;
+}
+.kart {
+  width: 100%;
+  max-width: 460px;
+  background: var(--kagit);
+  border: 1px solid var(--cizgi);
+  border-radius: 14px;
+  box-shadow: var(--golge);
+  padding: 28px 28px 22px;
+}
+.bas {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--murekkep-2);
+  font-size: 13px;
+  margin-bottom: 22px;
+}
+.bas img { width: 24px; height: 24px; border-radius: 6px; }
+.bas .surum { margin-left: auto; font-weight: 400; color: var(--murekkep-3); }
+h1 { font-size: 20px; line-height: 1.3; margin: 14px 0 6px; font-weight: 650; }
+h2 { font-size: 15px; margin: 0 0 6px; font-weight: 650; }
+p { margin: 0 0 12px; }
+.g { color: var(--murekkep-2); }
+.kucuk { font-size: 12.5px; color: var(--murekkep-3); margin-top: 18px; margin-bottom: 0; }
+ul.adresler { margin: 8px 0 12px; padding-left: 18px; font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: 12.5px; color: var(--murekkep-2); }
+
+/* Durum simgesi: bekliyor (dönen halka) · tamam · uyarı · hata */
+.simge {
+  width: 44px; height: 44px; border-radius: 50%;
+  display: grid; place-items: center;
+  font-size: 22px; font-weight: 700;
+}
+.simge.bekle { border: 3px solid var(--vurgu-yumusak); border-top-color: var(--vurgu); animation: don 0.9s linear infinite; }
+.simge.tamam { background: var(--basari-yumusak); color: var(--basari); }
+.simge.tamam::before { content: '✓'; }
+.simge.uyari { background: var(--uyari-yumusak); color: var(--uyari); }
+.simge.uyari::before { content: '!'; }
+.simge.hata { background: var(--tehlike-yumusak); color: var(--tehlike); }
+.simge.hata::before { content: '×'; }
+@keyframes don { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .simge.bekle { animation: none; } }
+
+.eylem { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 16px; }
+button, .dugme {
+  font: inherit;
+  font-size: 14px;
+  border-radius: 9px;
+  padding: 9px 16px;
+  border: 1px solid var(--cizgi);
+  background: var(--kagit);
+  color: var(--murekkep);
+  cursor: pointer;
+  text-decoration: none;
+}
+button:hover, .dugme:hover { background: var(--dolgu); }
+button.dolu, .dugme.dolu { background: var(--vurgu); border-color: var(--vurgu); color: #fff; font-weight: 600; }
+button.dolu:hover, .dugme.dolu:hover { filter: brightness(1.06); background: var(--vurgu); }
+@media (prefers-color-scheme: dark) { button.dolu, .dugme.dolu { color: #0b1020; } }
+button.sade { border-color: transparent; background: transparent; color: var(--murekkep-2); padding-left: 6px; padding-right: 6px; }
+button.sade:hover { color: var(--murekkep); background: transparent; text-decoration: underline; }
+button:disabled { opacity: 0.55; cursor: default; }
+button:focus-visible, .dugme:focus-visible, a:focus-visible { outline: 2px solid var(--vurgu); outline-offset: 2px; }
+a { color: var(--vurgu); }
+
+.izin-kutu {
+  margin-top: 18px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: var(--dolgu);
+}
+
+/* ── Açılır pencere ────────────────────────────────────────────────────── */
+body.popup { width: 340px; padding: 14px 16px 12px; background: var(--kagit); }
+body.popup .bas { margin-bottom: 12px; color: var(--murekkep); font-size: 14px; }
+.satir {
+  display: grid;
+  grid-template-columns: 10px 1fr;
+  gap: 2px 10px;
+  padding: 10px 0;
+  border-top: 1px solid var(--cizgi);
+  font-size: 13.5px;
+}
+.satir .nokta { width: 8px; height: 8px; border-radius: 50%; margin-top: 7px; background: var(--murekkep-3); }
+.satir .nokta.yesil { background: var(--basari); }
+.satir .nokta.mavi { background: var(--vurgu); }
+.satir .nokta.sari { background: var(--uyari); }
+.satir .nokta.kirmizi { background: var(--tehlike); }
+.satir .alt { grid-column: 2; color: var(--murekkep-2); font-size: 12.5px; }
+.satir .alt button { margin-top: 8px; font-size: 13px; padding: 6px 12px; }
+body.popup .eylem { margin-top: 6px; padding-top: 12px; border-top: 1px solid var(--cizgi); justify-content: space-between; }
+body.popup .eylem a { font-size: 13px; }
