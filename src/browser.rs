@@ -1,0 +1,229 @@
+use cxx_qt_lib::QString;
+use serde::{Deserialize, Serialize};
+use std::{env, fs, io::Write, path::PathBuf, pin::Pin};
+use url::{Url, form_urlencoded};
+
+#[cxx_qt::bridge]
+mod ffi {
+    unsafe extern "C++" {
+        include!("QtWebEngineQuick/qtwebenginequickglobal.h");
+        #[namespace = "QtWebEngineQuick"]
+        fn initialize();
+    }
+
+    unsafe extern "C++" {
+        include!("cxx-qt-lib/qstring.h");
+        type QString = cxx_qt_lib::QString;
+    }
+
+    extern "RustQt" {
+        #[qobject]
+        #[qml_element]
+        type Browser = super::BrowserState;
+
+        #[qinvokable]
+        fn destination(self: &Browser, text: &QString) -> QString;
+        #[qinvokable]
+        fn restore(self: &Browser) -> QString;
+        #[qinvokable]
+        fn save(self: Pin<&mut Browser>, json: &QString) -> bool;
+        #[qinvokable]
+        fn logo(self: &Browser) -> QString;
+        #[qinvokable]
+        fn initial_page(self: &Browser) -> QString;
+        #[qinvokable]
+        fn smoke_test(self: &Browser) -> bool;
+    }
+}
+
+pub(crate) fn initialize() {
+    ffi::initialize();
+}
+
+#[derive(Default)]
+pub struct BrowserState;
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct Session {
+    dark: bool,
+    #[serde(rename = "panelOpen")]
+    panel_open: Option<bool>,
+    current: usize,
+    urls: Vec<String>,
+    split: Option<[usize; 2]>,
+    workspaces: Vec<Workspace>,
+    shortcuts: Vec<Shortcut>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Shortcut {
+    name: String,
+    address: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Workspace {
+    name: String,
+    left: String,
+    right: String,
+}
+
+fn is_web(address: &str) -> bool {
+    Url::parse(address)
+        .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.host().is_some())
+}
+
+fn destination(input: &str) -> String {
+    let text = input.trim();
+    if text.is_empty() {
+        return String::new();
+    }
+    if is_web(text) {
+        return text.to_owned();
+    }
+    let host = text.split('/').next().unwrap_or_default();
+    let address = format!("https://{text}");
+    if !text.chars().any(char::is_whitespace)
+        && (host.contains('.') || host == "localhost" || host.starts_with("localhost:"))
+        && is_web(&address)
+    {
+        return address;
+    }
+    let query: String = form_urlencoded::byte_serialize(text.as_bytes()).collect();
+    format!("https://www.google.com/search?q={query}")
+}
+
+impl Session {
+    fn clean(mut self) -> Self {
+        self.urls.truncate(100);
+        for url in &mut self.urls {
+            if !is_web(url) {
+                url.clear();
+            }
+        }
+        self.current = self.current.min(self.urls.len().saturating_sub(1));
+        self.split = self.split.filter(|[left, right]| {
+            left != right && *left < self.urls.len() && *right < self.urls.len()
+        });
+        self.workspaces.retain(|space| {
+            !space.name.trim().is_empty() && is_web(&space.left) && is_web(&space.right)
+        });
+        self.workspaces.truncate(50);
+        self.shortcuts
+            .retain(|shortcut| !shortcut.name.trim().is_empty() && is_web(&shortcut.address));
+        self.shortcuts.truncate(12);
+        self
+    }
+}
+
+fn session_path() -> Option<PathBuf> {
+    let base = env::var_os("XDG_CONFIG_HOME")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute());
+    let base =
+        base.or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
+    Some(base.join("gezer").join("session.json"))
+}
+
+impl ffi::Browser {
+    fn destination(&self, text: &QString) -> QString {
+        QString::from(destination(&text.to_string()).as_str())
+    }
+
+    fn restore(&self) -> QString {
+        let state = session_path()
+            .and_then(|path| fs::read(path).ok())
+            .and_then(|bytes| serde_json::from_slice::<Session>(&bytes).ok())
+            .unwrap_or_default()
+            .clean();
+        QString::from(serde_json::to_string(&state).unwrap_or_default().as_str())
+    }
+
+    fn save(self: Pin<&mut Self>, json: &QString) -> bool {
+        let Some(path) = session_path() else {
+            return false;
+        };
+        let Ok(state) = serde_json::from_str::<Session>(&json.to_string()) else {
+            return false;
+        };
+        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+        let result = (|| -> std::io::Result<()> {
+            use std::os::unix::fs::OpenOptionsExt;
+            fs::create_dir_all(path.parent().expect("configuration directory"))?;
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&tmp)?;
+            serde_json::to_writer(&mut file, &state.clean())?;
+            file.flush()?;
+            file.sync_all()?;
+            fs::rename(&tmp, &path)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(tmp);
+        }
+        result.is_ok()
+    }
+
+    fn logo(&self) -> QString {
+        let encoded: String = percent_encoding::utf8_percent_encode(
+            include_str!("../gezer.svg"),
+            percent_encoding::NON_ALPHANUMERIC,
+        )
+        .collect();
+        QString::from(format!("data:image/svg+xml,{encoded}").as_str())
+    }
+
+    fn initial_page(&self) -> QString {
+        let page = env::args().skip(1).find(|arg| !arg.starts_with('-'));
+        QString::from(
+            page.as_deref()
+                .map(destination)
+                .unwrap_or_default()
+                .as_str(),
+        )
+    }
+
+    fn smoke_test(&self) -> bool {
+        env::args().any(|arg| arg == "--smoke-test")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_web_and_search_without_accepting_executable_addresses() {
+        assert_eq!(destination("lifeos.com.tr"), "https://lifeos.com.tr");
+        assert_eq!(
+            destination("http://localhost:8080/"),
+            "http://localhost:8080/"
+        );
+        assert_eq!(
+            destination("çalışma alanı"),
+            "https://www.google.com/search?q=%C3%A7al%C4%B1%C5%9Fma+alan%C4%B1"
+        );
+        assert!(destination("javascript:alert(1)").starts_with("https://www.google.com/search?q="));
+    }
+
+    #[test]
+    fn cleans_restored_tabs_and_workspaces() {
+        let session: Session = serde_json::from_str(
+            r#"{
+            "current": 7, "urls": ["file:///tmp/notes", "https://example.com"], "split": [0, 3],
+            "workspaces": [{"name": "Dava", "left": "https://example.com", "right": "about:blank"}]
+        }"#,
+        )
+        .unwrap();
+        let session = session.clean();
+        assert_eq!(session.urls, ["", "https://example.com"]);
+        assert_eq!(session.current, 1);
+        assert_eq!(session.split, None);
+        assert!(session.workspaces.is_empty());
+    }
+}

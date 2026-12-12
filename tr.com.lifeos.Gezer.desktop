@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Gezer
+Comment=LifeOS web tarayıcısı
+Exec=gezer %u
+Icon=gezer
+Terminal=false
+Categories=Network;WebBrowser;
+MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;
+StartupNotify=true
