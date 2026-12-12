@@ -1,3 +1,4 @@
+use crate::library::LibraryStore;
 use crate::vault::VaultStore;
 use cxx_qt_lib::QString;
 use serde::{Deserialize, Serialize};
@@ -63,6 +64,39 @@ mod ffi {
         fn vault_delete(self: Pin<&mut Browser>, id: &QString) -> bool;
         #[qinvokable]
         fn vault_never_save(self: Pin<&mut Browser>, url: &QString) -> bool;
+        #[qinvokable]
+        fn bookmarks_list(self: &Browser) -> QString;
+        #[qinvokable]
+        fn bookmark_is_saved(self: &Browser, url: &QString) -> bool;
+        #[qinvokable]
+        fn bookmark_toggle(
+            self: Pin<&mut Browser>,
+            title: &QString,
+            url: &QString,
+            folder: &QString,
+        ) -> bool;
+        #[qinvokable]
+        fn bookmark_remove(self: Pin<&mut Browser>, url: &QString) -> bool;
+        #[qinvokable]
+        fn history_list(self: &Browser, query: &QString) -> QString;
+        #[qinvokable]
+        fn history_record(self: Pin<&mut Browser>, url: &QString, title: &QString);
+        #[qinvokable]
+        fn history_clear(self: Pin<&mut Browser>) -> bool;
+        #[qinvokable]
+        fn notes_list(self: &Browser, query: &QString) -> QString;
+        #[qinvokable]
+        fn note_add(
+            self: Pin<&mut Browser>,
+            url: &QString,
+            page_title: &QString,
+            quote: &QString,
+            note: &QString,
+        ) -> bool;
+        #[qinvokable]
+        fn note_delete(self: Pin<&mut Browser>, id: &QString) -> bool;
+        #[qinvokable]
+        fn suggest(self: &Browser, query: &QString) -> QString;
         #[qinvokable]
         fn initial_page(self: &Browser) -> QString;
         #[qinvokable]
@@ -172,6 +206,10 @@ fn session_path() -> Option<PathBuf> {
 
 fn vault_store() -> Option<VaultStore> {
     Some(VaultStore::new(config_dir()?))
+}
+
+fn library_store() -> Option<LibraryStore> {
+    Some(LibraryStore::new(config_dir()?))
 }
 
 fn discover_extensions() -> Vec<String> {
@@ -362,6 +400,84 @@ impl ffi::Browser {
 
     fn vault_never_save(self: Pin<&mut Self>, url: &QString) -> bool {
         vault_store().is_some_and(|s| s.add_never_save(&url.to_string()))
+    }
+
+    fn bookmarks_list(&self) -> QString {
+        let list = library_store()
+            .map(|l| l.list_bookmarks())
+            .unwrap_or_default();
+        QString::from(serde_json::to_string(&list).unwrap_or_else(|_| "[]".into()).as_str())
+    }
+
+    fn bookmark_is_saved(&self, url: &QString) -> bool {
+        library_store().is_some_and(|l| l.is_bookmarked(&url.to_string()))
+    }
+
+    fn bookmark_toggle(
+        self: Pin<&mut Self>,
+        title: &QString,
+        url: &QString,
+        folder: &QString,
+    ) -> bool {
+        library_store().is_some_and(|l| {
+            l.toggle_bookmark(&title.to_string(), &url.to_string(), &folder.to_string())
+        })
+    }
+
+    fn bookmark_remove(self: Pin<&mut Self>, url: &QString) -> bool {
+        library_store().is_some_and(|l| l.remove_bookmark(&url.to_string()))
+    }
+
+    fn history_list(&self, query: &QString) -> QString {
+        let list = library_store()
+            .map(|l| l.list_history(&query.to_string(), 150))
+            .unwrap_or_default();
+        QString::from(serde_json::to_string(&list).unwrap_or_else(|_| "[]".into()).as_str())
+    }
+
+    fn history_record(self: Pin<&mut Self>, url: &QString, title: &QString) {
+        if let Some(lib) = library_store() {
+            lib.record_visit(&url.to_string(), &title.to_string());
+        }
+    }
+
+    fn history_clear(self: Pin<&mut Self>) -> bool {
+        library_store().is_some_and(|l| l.clear_history())
+    }
+
+    fn notes_list(&self, query: &QString) -> QString {
+        let list = library_store()
+            .map(|l| l.list_notes(&query.to_string()))
+            .unwrap_or_default();
+        QString::from(serde_json::to_string(&list).unwrap_or_else(|_| "[]".into()).as_str())
+    }
+
+    fn note_add(
+        self: Pin<&mut Self>,
+        url: &QString,
+        page_title: &QString,
+        quote: &QString,
+        note: &QString,
+    ) -> bool {
+        library_store().is_some_and(|l| {
+            l.add_note(
+                &url.to_string(),
+                &page_title.to_string(),
+                &quote.to_string(),
+                &note.to_string(),
+            )
+        })
+    }
+
+    fn note_delete(self: Pin<&mut Self>, id: &QString) -> bool {
+        library_store().is_some_and(|l| l.delete_note(&id.to_string()))
+    }
+
+    fn suggest(&self, query: &QString) -> QString {
+        let list = library_store()
+            .map(|l| l.suggest(&query.to_string(), 7))
+            .unwrap_or_default();
+        QString::from(serde_json::to_string(&list).unwrap_or_else(|_| "[]".into()).as_str())
     }
 
     fn initial_page(&self) -> QString {

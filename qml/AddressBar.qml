@@ -12,6 +12,8 @@ RowLayout {
     property real downloadProgress: 0
     property int savedCredCount: 0
     property var loadedExtensions: []
+    property bool bookmarked: false
+    property var suggestions: []
 
     signal backRequested()
     signal forwardRequested()
@@ -20,6 +22,10 @@ RowLayout {
     signal splitToggled()
     signal downloadsRequested()
     signal vaultRequested()
+    signal bookmarkToggled()
+    signal incognitoRequested()
+    signal zoomResetRequested()
+    signal queryEdited(string text)
     signal extensionClicked(var ext)
 
     spacing: 5
@@ -125,12 +131,124 @@ RowLayout {
                 rightPadding: 4
                 background: null
                 onAccepted: {
+                    suggestPopup.close()
                     bar.navigateRequested(text)
                     focus = false
+                }
+                onTextEdited: {
+                    bar.queryEdited(text)
+                    if (text.trim().length > 0 && bar.suggestions.length > 0)
+                        suggestPopup.open()
+                    else
+                        suggestPopup.close()
                 }
                 onActiveFocusChanged: {
                     if (activeFocus)
                         selectAll()
+                    else
+                        suggestPopup.close()
+                }
+            }
+
+            // Zoom göstergesi (%100 dışındaysa)
+            Button {
+                visible: !!(bar.activePage && !bar.activePage.home && Math.abs(bar.activePage.zoomFactor - 1.0) > 0.01)
+                flat: true
+                padding: 4
+                Layout.preferredHeight: 24
+                contentItem: Label {
+                    text: bar.activePage ? (Math.round(bar.activePage.zoomFactor * 100) + "%") : "100%"
+                    font.pixelSize: 11
+                    color: bar.ink.accent
+                    verticalAlignment: Text.AlignVCenter
+                }
+                background: Rectangle { radius: 8; color: bar.ink.accentSoft }
+                ToolTip.visible: hovered
+                ToolTip.text: "Yakınlaştırmayı sıfırla (Ctrl+0)"
+                onClicked: bar.zoomResetRequested()
+            }
+
+            // Yer imi yıldızı
+            Button {
+                visible: !!(bar.activePage && !bar.activePage.home && bar.activePage.address !== "")
+                flat: true
+                hoverEnabled: true
+                padding: 0
+                Layout.preferredWidth: 26
+                Layout.preferredHeight: 26
+                contentItem: Label {
+                    text: bar.bookmarked ? "★" : "☆"
+                    font.pixelSize: 16
+                    color: bar.bookmarked ? "#eab308" : bar.ink.muted
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+                background: Rectangle {
+                    radius: 8
+                    color: parent.hovered ? bar.ink.hover : "transparent"
+                }
+                ToolTip.visible: hovered
+                ToolTip.text: bar.bookmarked ? "Yer imlerinden kaldır (Ctrl+D)" : "Yer imlerine ekle (Ctrl+D)"
+                onClicked: bar.bookmarkToggled()
+            }
+        }
+
+        // Akıllı adres önerileri açılır listesi
+        Popup {
+            id: suggestPopup
+            y: omnibox.height + 4
+            width: omnibox.width
+            padding: 6
+            visible: false
+            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+            background: Rectangle {
+                radius: 14
+                color: bar.ink.card
+                border.color: bar.ink.border
+            }
+            contentItem: ColumnLayout {
+                spacing: 2
+                Repeater {
+                    model: bar.suggestions
+                    Button {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 40
+                        flat: true
+                        hoverEnabled: true
+                        background: Rectangle {
+                            radius: 9
+                            color: parent.hovered ? bar.ink.hover : "transparent"
+                        }
+                        contentItem: RowLayout {
+                            spacing: 10
+                            Label {
+                                text: modelData.kind === "bookmark" ? "★" : "🕒"
+                                color: modelData.kind === "bookmark" ? "#eab308" : bar.ink.muted
+                                font.pixelSize: 14
+                            }
+                            Label {
+                                text: modelData.title
+                                color: bar.ink.text
+                                font.pixelSize: 13
+                                font.weight: Font.Medium
+                                elide: Text.ElideRight
+                                Layout.maximumWidth: omnibox.width * 0.45
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: modelData.url
+                                color: bar.ink.muted
+                                font.pixelSize: 12
+                                elide: Text.ElideRight
+                            }
+                        }
+                        onClicked: {
+                            suggestPopup.close()
+                            addressField.focus = false
+                            bar.navigateRequested(modelData.url)
+                        }
+                    }
                 }
             }
         }
@@ -171,6 +289,13 @@ RowLayout {
               : "Şifre kasası"
         chosen: bar.savedCredCount > 0
         onClicked: bar.vaultRequested()
+    }
+
+    ControlButton {
+        ink: bar.ink
+        text: "🕵"
+        hint: "Yeni gizli sekme (Ctrl+Shift+N)"
+        onClicked: bar.incognitoRequested()
     }
 
     ControlButton {

@@ -21,6 +21,8 @@ Item {
     signal reopenClosedRequested()
     signal splitWithRequested(var page)
     signal reorderRequested(int fromIndex, int toIndex)
+    signal dragSplitChanged(var page, bool active, real globalX)
+    signal dragSplitDropped(var page, real globalX)
     signal startWindowMove()
     signal toggleMaximized()
 
@@ -119,6 +121,7 @@ Item {
                     readonly property bool isActive: root.activePage === modelData
                     readonly property bool isSplitPeer: (root.primaryPage === modelData || root.secondaryPage === modelData) && !isActive
                     readonly property bool isPinned: !!(modelData && modelData.pinned)
+                    readonly property bool isIncognito: !!(modelData && modelData.incognito)
                     readonly property bool isLoading: !!(modelData && modelData.loading)
                     readonly property bool isAudible: !!(modelData && (modelData.recentlyAudible || modelData.audioMuted))
 
@@ -143,7 +146,7 @@ Item {
                         anchors { left: parent.left; right: parent.right; top: parent.top; leftMargin: 10; rightMargin: 10 }
                         height: 2
                         radius: 1
-                        color: root.ink.accent
+                        color: tabItem.isIncognito ? "#9333ea" : root.ink.accent
                     }
 
                     // Sabit sekme minik pin noktası
@@ -165,6 +168,7 @@ Item {
                         acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
                         property real pressX: 0
                         property bool dragged: false
+                        property bool splitDragging: false
 
                         onEntered: {
                             root.hoveredPage = tabItem.modelData
@@ -189,6 +193,7 @@ Item {
                             if (mouse.button === Qt.LeftButton) {
                                 pressX = mouse.x
                                 dragged = false
+                                splitDragging = false
                                 root.selectRequested(tabItem.modelData)
                             } else if (mouse.button === Qt.MiddleButton) {
                                 if (!tabItem.isPinned)
@@ -199,6 +204,16 @@ Item {
                         }
                         onPositionChanged: function(mouse) {
                             if (!(mouse.buttons & Qt.LeftButton)) return
+                            // Aşağı sayfa alanına sürüklenirse yan yana bırakma bölgesini aç
+                            if (mouse.y > tabItem.height + 24) {
+                                splitDragging = true
+                                const pt = tabItem.mapToItem(null, mouse.x, mouse.y)
+                                root.dragSplitChanged(tabItem.modelData, true, pt.x)
+                                return
+                            } else if (splitDragging) {
+                                splitDragging = false
+                                root.dragSplitChanged(null, false, 0)
+                            }
                             const dx = mouse.x - pressX
                             if (Math.abs(dx) > 28) {
                                 const dir = dx > 0 ? 1 : -1
@@ -210,6 +225,19 @@ Item {
                                         root.reorderRequested(tabItem.index, targetIdx)
                                     }
                                 }
+                            }
+                        }
+                        onReleased: function(mouse) {
+                            if (splitDragging) {
+                                const pt = tabItem.mapToItem(null, mouse.x, mouse.y)
+                                splitDragging = false
+                                root.dragSplitDropped(tabItem.modelData, pt.x)
+                            }
+                        }
+                        onCanceled: {
+                            if (splitDragging) {
+                                splitDragging = false
+                                root.dragSplitChanged(null, false, 0)
                             }
                         }
                     }
@@ -265,21 +293,22 @@ Item {
                                 mipmap: true
                             }
 
-                            // Fallback harf / dünya rozeti
+                            // Gizli sekme veya fallback harf rozeti
                             Rectangle {
                                 anchors.centerIn: parent
                                 width: 16
                                 height: 16
                                 radius: 4
-                                visible: !tabItem.isLoading && !favicon.visible
-                                color: root.ink.hover
+                                visible: !tabItem.isLoading && (tabItem.isIncognito || !favicon.visible)
+                                color: tabItem.isIncognito ? "#339333ea" : root.ink.hover
                                 Label {
                                     anchors.centerIn: parent
-                                    text: tabItem.modelData && tabItem.modelData.caption
-                                          ? tabItem.modelData.caption.charAt(0).toUpperCase() : "◎"
+                                    text: tabItem.isIncognito ? "🕵" :
+                                          (tabItem.modelData && tabItem.modelData.caption
+                                           ? tabItem.modelData.caption.charAt(0).toUpperCase() : "◎")
                                     font.pixelSize: 10
                                     font.weight: Font.DemiBold
-                                    color: root.ink.muted
+                                    color: tabItem.isIncognito ? "#c084fc" : root.ink.muted
                                 }
                             }
                         }

@@ -16,6 +16,9 @@ Rectangle {
     signal homeRequested()
     signal downloadsRequested()
     signal vaultRequested()
+    signal bookmarksRequested()
+    signal historyRequested()
+    signal notesRequested()
 
     property real panelWidth: open ? 232 : 0
     Layout.fillHeight: true
@@ -114,6 +117,27 @@ Rectangle {
                 alignLeft: true
                 text: "⌂  Ana sayfa"
                 onClicked: sidebar.homeRequested()
+            }
+            ControlButton {
+                ink: sidebar.ink
+                Layout.fillWidth: true
+                alignLeft: true
+                text: "★  Yer imleri"
+                onClicked: sidebar.bookmarksRequested()
+            }
+            ControlButton {
+                ink: sidebar.ink
+                Layout.fillWidth: true
+                alignLeft: true
+                text: "📝  Alıntılar & Notlar"
+                onClicked: sidebar.notesRequested()
+            }
+            ControlButton {
+                ink: sidebar.ink
+                Layout.fillWidth: true
+                alignLeft: true
+                text: "🕒  Geçmiş"
+                onClicked: sidebar.historyRequested()
             }
             ControlButton {
                 ink: sidebar.ink

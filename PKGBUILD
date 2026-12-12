@@ -1,7 +1,7 @@
 pkgname=gezer
-pkgver=0.1.2
+pkgver=0.2.0
 pkgrel=1
-pkgdesc='Gezer masaüstü tarayıcısı (LifeOS deneme sürümü)'
+pkgdesc='Gezer masaüstü tarayıcısı (LifeOS Linux sürümü)'
 arch=(x86_64)
 url='https://github.com/07erkanoz/gezerlinux'
 license=(LicenseRef-Gezer)

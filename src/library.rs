@@ -1,0 +1,481 @@
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    fs,
+    io::Write,
+    os::unix::fs::OpenOptionsExt,
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use url::Url;
+
+fn now_epoch() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn is_web(address: &str) -> bool {
+    Url::parse(address.trim())
+        .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host().is_some())
+}
+
+fn gen_id(prefix: &str, seed: &str) -> String {
+    let mut hash: u64 = 14695981039346656037;
+    for b in seed.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(1099511628211);
+    }
+    hash ^= now_epoch();
+    format!("{prefix}-{hash:016x}")
+}
+
+fn atomic_write<T: Serialize>(path: &PathBuf, value: &T) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let res = (|| -> std::io::Result<()> {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        serde_json::to_writer(&mut f, value)?;
+        f.flush()?;
+        f.sync_all()?;
+        fs::rename(&tmp, path)
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    res
+}
+
+// ── Veri modelleri (Android Gezer ile iki taraflı senkronizasyona uyumlu) ───
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Bookmark {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    #[serde(default)]
+    pub folder: String,
+    #[serde(rename = "updatedAt", default)]
+    pub updated_at: u64,
+    #[serde(default)]
+    pub deleted: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct HistoryEntry {
+    pub url: String,
+    pub title: String,
+    #[serde(rename = "visitedAt", default)]
+    pub visited_at: u64,
+    #[serde(rename = "visitCount", default)]
+    pub visit_count: u32,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct QuoteNote {
+    pub id: String,
+    pub url: String,
+    #[serde(rename = "pageTitle")]
+    pub page_title: String,
+    #[serde(default)]
+    pub quote: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(rename = "createdAt", default)]
+    pub created_at: u64,
+    #[serde(rename = "updatedAt", default)]
+    pub updated_at: u64,
+    #[serde(default)]
+    pub deleted: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Suggestion {
+    pub kind: String, // "bookmark" | "history"
+    pub title: String,
+    pub url: String,
+}
+
+/// Android ↔ Linux iki taraflı eşitleme zarfı (yer imleri, alıntı/notlar, devam et).
+#[allow(dead_code)]
+#[derive(Serialize, Deserialize, Default, Clone, Debug)]
+#[serde(default)]
+pub struct SyncBundle {
+    pub version: u32,
+    #[serde(rename = "exportedAt")]
+    pub exported_at: u64,
+    pub bookmarks: Vec<Bookmark>,
+    pub notes: Vec<QuoteNote>,
+    #[serde(rename = "continueUrls")]
+    pub continue_urls: Vec<String>,
+}
+
+pub struct LibraryStore {
+    dir: PathBuf,
+}
+
+impl LibraryStore {
+    pub fn new(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
+    fn bookmarks_path(&self) -> PathBuf {
+        self.dir.join("bookmarks.json")
+    }
+
+    fn history_path(&self) -> PathBuf {
+        self.dir.join("history.json")
+    }
+
+    fn notes_path(&self) -> PathBuf {
+        self.dir.join("notes.json")
+    }
+
+    // ── Yer imleri ──────────────────────────────────────────────────────────
+
+    fn read_bookmarks_raw(&self) -> Vec<Bookmark> {
+        fs::read(self.bookmarks_path())
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Vec<Bookmark>>(&b).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn list_bookmarks(&self) -> Vec<Bookmark> {
+        let mut list: Vec<Bookmark> = self
+            .read_bookmarks_raw()
+            .into_iter()
+            .filter(|b| !b.deleted && is_web(&b.url))
+            .collect();
+        list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        list
+    }
+
+    pub fn is_bookmarked(&self, url: &str) -> bool {
+        let url = url.trim();
+        self.read_bookmarks_raw()
+            .iter()
+            .any(|b| !b.deleted && b.url == url)
+    }
+
+    pub fn toggle_bookmark(&self, title: &str, url: &str, folder: &str) -> bool {
+        let url = url.trim();
+        if !is_web(url) {
+            return false;
+        }
+        let mut list = self.read_bookmarks_raw();
+        let now = now_epoch();
+        if let Some(existing) = list.iter_mut().find(|b| b.url == url) {
+            existing.deleted = !existing.deleted;
+            if !existing.deleted && !title.trim().is_empty() {
+                existing.title = title.trim().to_owned();
+            }
+            existing.updated_at = now;
+            let active = !existing.deleted;
+            let _ = atomic_write(&self.bookmarks_path(), &list);
+            return active;
+        }
+        let clean_title = if title.trim().is_empty() {
+            url.to_owned()
+        } else {
+            title.trim().to_owned()
+        };
+        list.push(Bookmark {
+            id: gen_id("bm", url),
+            title: clean_title,
+            url: url.to_owned(),
+            folder: folder.trim().to_owned(),
+            updated_at: now,
+            deleted: false,
+        });
+        let _ = atomic_write(&self.bookmarks_path(), &list);
+        true
+    }
+
+    pub fn remove_bookmark(&self, url: &str) -> bool {
+        let url = url.trim();
+        let mut list = self.read_bookmarks_raw();
+        let mut changed = false;
+        let now = now_epoch();
+        for b in &mut list {
+            if b.url == url && !b.deleted {
+                b.deleted = true;
+                b.updated_at = now;
+                changed = true;
+            }
+        }
+        if changed {
+            let _ = atomic_write(&self.bookmarks_path(), &list);
+        }
+        changed
+    }
+
+    // ── Geçmiş ──────────────────────────────────────────────────────────────
+
+    pub fn list_history(&self, query: &str, limit: usize) -> Vec<HistoryEntry> {
+        let q = query.trim().to_lowercase();
+        let mut list = fs::read(self.history_path())
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Vec<HistoryEntry>>(&b).ok())
+            .unwrap_or_default();
+        list.sort_by(|a, b| b.visited_at.cmp(&a.visited_at));
+        list.into_iter()
+            .filter(|h| {
+                q.is_empty()
+                    || h.title.to_lowercase().contains(&q)
+                    || h.url.to_lowercase().contains(&q)
+            })
+            .take(limit)
+            .collect()
+    }
+
+    pub fn record_visit(&self, url: &str, title: &str) {
+        let url = url.trim();
+        if !is_web(url) {
+            return;
+        }
+        let mut list = fs::read(self.history_path())
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Vec<HistoryEntry>>(&b).ok())
+            .unwrap_or_default();
+        let now = now_epoch();
+        let clean_title = if title.trim().is_empty() {
+            url.to_owned()
+        } else {
+            title.trim().to_owned()
+        };
+        if let Some(entry) = list.iter_mut().find(|h| h.url == url) {
+            entry.title = clean_title;
+            entry.visited_at = now;
+            entry.visit_count = entry.visit_count.saturating_add(1);
+        } else {
+            list.push(HistoryEntry {
+                url: url.to_owned(),
+                title: clean_title,
+                visited_at: now,
+                visit_count: 1,
+            });
+        }
+        list.sort_by(|a, b| b.visited_at.cmp(&a.visited_at));
+        list.truncate(2000);
+        let _ = atomic_write(&self.history_path(), &list);
+    }
+
+    pub fn clear_history(&self) -> bool {
+        let empty: Vec<HistoryEntry> = Vec::new();
+        atomic_write(&self.history_path(), &empty).is_ok()
+    }
+
+    // ── Alıntılar & Sayfa Notları ───────────────────────────────────────────
+
+    fn read_notes_raw(&self) -> Vec<QuoteNote> {
+        fs::read(self.notes_path())
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Vec<QuoteNote>>(&b).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn list_notes(&self, query: &str) -> Vec<QuoteNote> {
+        let q = query.trim().to_lowercase();
+        let mut list: Vec<QuoteNote> = self
+            .read_notes_raw()
+            .into_iter()
+            .filter(|n| !n.deleted)
+            .filter(|n| {
+                q.is_empty()
+                    || n.quote.to_lowercase().contains(&q)
+                    || n.note.to_lowercase().contains(&q)
+                    || n.page_title.to_lowercase().contains(&q)
+                    || n.url.to_lowercase().contains(&q)
+            })
+            .collect();
+        list.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        list
+    }
+
+    pub fn add_note(&self, url: &str, page_title: &str, quote: &str, note: &str) -> bool {
+        let url = url.trim();
+        let quote = quote.trim();
+        let note = note.trim();
+        if !is_web(url) || (quote.is_empty() && note.is_empty()) {
+            return false;
+        }
+        let mut list = self.read_notes_raw();
+        let now = now_epoch();
+        let title = if page_title.trim().is_empty() {
+            url.to_owned()
+        } else {
+            page_title.trim().to_owned()
+        };
+        list.push(QuoteNote {
+            id: gen_id("qn", &format!("{url}|{quote}|{note}")),
+            url: url.to_owned(),
+            page_title: title,
+            quote: quote.to_owned(),
+            note: note.to_owned(),
+            created_at: now,
+            updated_at: now,
+            deleted: false,
+        });
+        atomic_write(&self.notes_path(), &list).is_ok()
+    }
+
+    pub fn delete_note(&self, id: &str) -> bool {
+        let mut list = self.read_notes_raw();
+        let mut changed = false;
+        let now = now_epoch();
+        for n in &mut list {
+            if n.id == id && !n.deleted {
+                n.deleted = true;
+                n.updated_at = now;
+                changed = true;
+            }
+        }
+        if changed {
+            let _ = atomic_write(&self.notes_path(), &list);
+        }
+        changed
+    }
+
+    // ── Akıllı adres çubuğu önerileri ───────────────────────────────────────
+
+    pub fn suggest(&self, query: &str, limit: usize) -> Vec<Suggestion> {
+        let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let mut out: Vec<Suggestion> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+
+        for b in self.list_bookmarks() {
+            if b.title.to_lowercase().contains(&q) || b.url.to_lowercase().contains(&q) {
+                if seen.insert(b.url.clone()) {
+                    out.push(Suggestion {
+                        kind: "bookmark".into(),
+                        title: b.title,
+                        url: b.url,
+                    });
+                }
+            }
+            if out.len() >= limit {
+                return out;
+            }
+        }
+        for h in self.list_history(&q, limit * 2) {
+            if seen.insert(h.url.clone()) {
+                out.push(Suggestion {
+                    kind: "history".into(),
+                    title: h.title,
+                    url: h.url,
+                });
+            }
+            if out.len() >= limit {
+                break;
+            }
+        }
+        out
+    }
+
+    // ── İki taraflı senkronizasyon birleştirme (LWW - Last Write Wins) ──────
+
+    #[allow(dead_code)]
+    pub fn export_sync(&self, continue_urls: Vec<String>) -> SyncBundle {
+        SyncBundle {
+            version: 1,
+            exported_at: now_epoch(),
+            bookmarks: self.read_bookmarks_raw(),
+            notes: self.read_notes_raw(),
+            continue_urls: continue_urls.into_iter().filter(|u| is_web(u)).collect(),
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn merge_sync(&self, remote: SyncBundle) -> bool {
+        // Yer imleri birleştirme (url bazlı LWW)
+        let mut bm_map: HashMap<String, Bookmark> = self
+            .read_bookmarks_raw()
+            .into_iter()
+            .map(|b| (b.url.clone(), b))
+            .collect();
+        for rb in remote.bookmarks {
+            if !is_web(&rb.url) {
+                continue;
+            }
+            match bm_map.get(&rb.url) {
+                Some(local) if local.updated_at >= rb.updated_at => {}
+                _ => {
+                    bm_map.insert(rb.url.clone(), rb);
+                }
+            }
+        }
+        let merged_bm: Vec<Bookmark> = bm_map.into_values().collect();
+        let _ = atomic_write(&self.bookmarks_path(), &merged_bm);
+
+        // Alıntılar & notlar birleştirme (id bazlı LWW)
+        let mut note_map: HashMap<String, QuoteNote> = self
+            .read_notes_raw()
+            .into_iter()
+            .map(|n| (n.id.clone(), n))
+            .collect();
+        for rn in remote.notes {
+            if !is_web(&rn.url) {
+                continue;
+            }
+            match note_map.get(&rn.id) {
+                Some(local) if local.updated_at >= rn.updated_at => {}
+                _ => {
+                    note_map.insert(rn.id.clone(), rn);
+                }
+            }
+        }
+        let merged_notes: Vec<QuoteNote> = note_map.into_values().collect();
+        atomic_write(&self.notes_path(), &merged_notes).is_ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_lib(name: &str) -> LibraryStore {
+        let dir = std::env::temp_dir().join(format!("gezer-lib-test-{}-{}", name, std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        LibraryStore::new(dir)
+    }
+
+    #[test]
+    fn bookmarks_history_notes_and_sync_merge() {
+        let lib = temp_lib("full");
+        assert!(lib.toggle_bookmark("AvukatOS", "https://avukatos.com.tr/", "İş"));
+        assert!(lib.is_bookmarked("https://avukatos.com.tr/"));
+        lib.record_visit("https://avukat.uyap.gov.tr/", "UYAP Avukat Portal");
+        assert_eq!(lib.suggest("avukat", 5).len(), 2);
+
+        assert!(lib.add_note(
+            "https://avukat.uyap.gov.tr/dava",
+            "UYAP Dava Dosyası",
+            "Bilirkişi raporu 15 gün içinde sunulacaktır.",
+            "Süreyi takvime ekle"
+        ));
+        let notes = lib.list_notes("bilirkişi");
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].page_title, "UYAP Dava Dosyası");
+        assert!(notes[0].created_at > 0);
+
+        let bundle = lib.export_sync(vec!["https://avukatos.com.tr/".into()]);
+        let lib2 = temp_lib("remote");
+        assert!(lib2.merge_sync(bundle));
+        assert!(lib2.is_bookmarked("https://avukatos.com.tr/"));
+        assert_eq!(lib2.list_notes("").len(), 1);
+
+        let _ = fs::remove_dir_all(&lib.dir);
+        let _ = fs::remove_dir_all(&lib2.dir);
+    }
+}

@@ -14,19 +14,22 @@ Item {
     property string address: ""
     property bool home: true
     property bool pinned: false
+    property bool incognito: false
+    property bool devToolsOpen: false
     property bool hasBeenShown: false
     property var preview: null
     property string previewAddress: ""
 
     readonly property url previewUrl: preview && previewAddress === address ? preview.url : ""
     readonly property url iconUrl: web.item ? web.item.icon : ""
-    readonly property string caption: web.item && web.item.title ? web.item.title : (address || "Yeni sekme")
+    readonly property string caption: web.item && web.item.title ? web.item.title : (address || (incognito ? "Gizli sekme" : "Yeni sekme"))
     readonly property bool canGoBack: !!(web.item && web.item.canGoBack)
     readonly property bool canGoForward: !!(web.item && web.item.canGoForward)
     readonly property bool loading: !!(web.item && web.item.loading)
     readonly property int loadProgress: web.item ? web.item.loadProgress : 0
     readonly property bool recentlyAudible: !!(web.item && web.item.recentlyAudible)
     readonly property bool audioMuted: !!(web.item && web.item.audioMuted)
+    readonly property real zoomFactor: web.item ? web.item.zoomFactor : 1.0
 
     function navigate(url) {
         home = false
@@ -40,6 +43,16 @@ Item {
     function reload() { if (web.item) loading ? web.item.stop() : web.item.reload() }
     function stop() { if (web.item && loading) web.item.stop() }
     function toggleMute() { if (web.item) web.item.audioMuted = !web.item.audioMuted }
+    function zoomIn() { if (web.item) web.item.zoomFactor = Math.min(3.0, Math.round((web.item.zoomFactor + 0.1) * 10) / 10) }
+    function zoomOut() { if (web.item) web.item.zoomFactor = Math.max(0.5, Math.round((web.item.zoomFactor - 0.1) * 10) / 10) }
+    function zoomReset() { if (web.item) web.item.zoomFactor = 1.0 }
+    function findText(query, backwards) {
+        if (!web.item) return
+        web.item.findText(query, backwards ? WebEngineView.FindBackward : 0)
+    }
+    function toggleDevTools() {
+        if (!home) devToolsOpen = !devToolsOpen
+    }
 
     function fillCredential(username, password, autoLogin, force) {
         if (!web.item) return
@@ -74,57 +87,183 @@ Item {
         }
     }
 
-    Loader {
-        id: web
+    SplitView {
         anchors.fill: parent
-        active: !page.home && page.hasBeenShown
-        sourceComponent: WebEngineView {
-            profile: page.webProfile
-            url: page.address
-            backgroundColor: page.ink.canvas
-            settings.pluginsEnabled: true
-            settings.pdfViewerEnabled: true
-            settings.fullScreenSupportEnabled: true
-            settings.unknownUrlSchemePolicy: WebEngineSettings.DisallowUnknownUrlSchemes
+        orientation: Qt.Vertical
+        visible: !page.home
 
-            onLoadingChanged: function(request) {
-                if (request.status === WebEngineView.LoadSucceededStatus) {
-                    thumbnailTimer.restart()
-                    page.hostWindow.tryAutofillPage(page)
+        handle: Rectangle {
+            implicitHeight: 5
+            color: SplitHandle.pressed ? page.ink.accent : page.ink.hairline
+        }
+
+        Loader {
+            id: web
+            SplitView.fillWidth: true
+            SplitView.fillHeight: true
+            SplitView.minimumHeight: 160
+            active: !page.home && page.hasBeenShown
+            sourceComponent: WebEngineView {
+                id: webView
+                profile: page.incognito ? page.hostWindow.incognitoProfile : page.webProfile
+                url: page.address
+                backgroundColor: page.ink.canvas
+                settings.pluginsEnabled: true
+                settings.pdfViewerEnabled: true
+                settings.fullScreenSupportEnabled: true
+                settings.unknownUrlSchemePolicy: WebEngineSettings.DisallowUnknownUrlSchemes
+                devToolsView: devToolsLoader.item
+
+                onLoadingChanged: function(request) {
+                    if (request.status === WebEngineView.LoadSucceededStatus) {
+                        thumbnailTimer.restart()
+                        if (!page.incognito) {
+                            page.hostWindow.recordVisit(page.address, page.caption)
+                            page.hostWindow.tryAutofillPage(page)
+                        }
+                    }
+                }
+                onJavaScriptConsoleMessage: function(level, message, lineNumber, sourceID) {
+                    if (message && message.startsWith("__GEZER_CRED__:")) {
+                        try {
+                            const payload = JSON.parse(message.slice("__GEZER_CRED__:".length))
+                            if (!page.incognito)
+                                page.hostWindow.handleCapturedCredential(payload)
+                        } catch (e) {}
+                    }
+                }
+                onContextMenuRequested: function(request) {
+                    request.accepted = true
+                    pageContextMenu.selectedText = request.selectedText || ""
+                    pageContextMenu.linkUrl = request.linkUrl ? request.linkUrl.toString() : ""
+                    pageContextMenu.popup(request.position.x, request.position.y)
+                }
+                onUrlChanged: {
+                    const value = url.toString()
+                    if (value.startsWith("https://") || value.startsWith("http://")) {
+                        page.address = value
+                        if (!page.incognito)
+                            page.hostWindow.queueSave()
+                    }
+                }
+                onActiveFocusChanged: {
+                    if (activeFocus && (page === page.hostWindow.primary || page === page.hostWindow.secondary))
+                        page.hostWindow.active = page
+                }
+                onNewWindowRequested: function(request) {
+                    const background = request.destination === WebEngineNewWindowRequest.InNewBackgroundTab
+                    page.hostWindow.addTab("", !background, false, page.incognito).adopt(request)
+                }
+                onFullScreenRequested: function(request) {
+                    request.accept()
+                    if (!page.hostWindow.testing) {
+                        if (request.toggleOn)
+                            page.hostWindow.showFullScreen()
+                        else
+                            page.hostWindow.showNormal()
+                    }
                 }
             }
-            onJavaScriptConsoleMessage: function(level, message, lineNumber, sourceID) {
-                if (message && message.startsWith("__GEZER_CRED__:")) {
-                    try {
-                        const payload = JSON.parse(message.slice("__GEZER_CRED__:".length))
-                        page.hostWindow.handleCapturedCredential(payload)
-                    } catch (e) {}
-                }
+        }
+
+        Loader {
+            id: devToolsLoader
+            SplitView.fillWidth: true
+            SplitView.preferredHeight: 300
+            SplitView.minimumHeight: 140
+            visible: page.devToolsOpen && active
+            active: page.devToolsOpen && !page.home && page.hasBeenShown
+            sourceComponent: WebEngineView {
+                profile: page.incognito ? page.hostWindow.incognitoProfile : page.webProfile
+                backgroundColor: page.ink.canvas
             }
-            onUrlChanged: {
-                const value = url.toString()
-                if (value.startsWith("https://") || value.startsWith("http://")) {
-                    page.address = value
-                    page.hostWindow.queueSave()
-                }
-            }
-            onActiveFocusChanged: {
-                if (activeFocus && (page === page.hostWindow.primary || page === page.hostWindow.secondary))
-                    page.hostWindow.active = page
-            }
-            onNewWindowRequested: function(request) {
-                const background = request.destination === WebEngineNewWindowRequest.InNewBackgroundTab
-                page.hostWindow.addTab("", !background).adopt(request)
-            }
-            onFullScreenRequested: function(request) {
-                request.accept()
-                if (!page.hostWindow.testing) {
-                    if (request.toggleOn)
-                        page.hostWindow.showFullScreen()
-                    else
-                        page.hostWindow.showNormal()
-                }
-            }
+        }
+    }
+
+    // Sağ tık bağlam menüsü (Alıntı alma, Not alma, Yan yana aç, DevTools)
+    Menu {
+        id: pageContextMenu
+        property string selectedText: ""
+        property string linkUrl: ""
+
+        background: Rectangle {
+            implicitWidth: 236
+            radius: 12
+            color: page.ink.card
+            border.color: page.ink.border
+        }
+
+        MenuItem {
+            visible: pageContextMenu.selectedText !== ""
+            height: visible ? implicitHeight : 0
+            text: "📝  Alıntı olarak kaydet"
+            onTriggered: page.hostWindow.saveQuoteInstant(page.address, page.caption, pageContextMenu.selectedText)
+        }
+        MenuItem {
+            visible: pageContextMenu.selectedText !== ""
+            height: visible ? implicitHeight : 0
+            text: "✏  Alıntıya not ekle…"
+            onTriggered: page.hostWindow.openNoteDialog(page.address, page.caption, pageContextMenu.selectedText)
+        }
+        MenuItem {
+            visible: pageContextMenu.selectedText !== ""
+            height: visible ? implicitHeight : 0
+            text: "⌕  Gezer'de ara"
+            onTriggered: page.hostWindow.addTab(page.hostWindow.resolveDestination(pageContextMenu.selectedText), true, false, page.incognito)
+        }
+        MenuItem {
+            visible: pageContextMenu.selectedText !== ""
+            height: visible ? implicitHeight : 0
+            text: "📋  Kopyala"
+            onTriggered: page.hostWindow.copyText(pageContextMenu.selectedText)
+        }
+        MenuSeparator {
+            visible: pageContextMenu.selectedText !== ""
+            height: visible ? implicitHeight : 0
+        }
+
+        MenuItem {
+            visible: pageContextMenu.linkUrl !== ""
+            height: visible ? implicitHeight : 0
+            text: "↗  Bağlantıyı yeni sekmede aç"
+            onTriggered: page.hostWindow.addTab(pageContextMenu.linkUrl, true, false, page.incognito)
+        }
+        MenuItem {
+            visible: pageContextMenu.linkUrl !== ""
+            height: visible ? implicitHeight : 0
+            text: "◫  Bağlantıyı yan yana aç"
+            onTriggered: page.hostWindow.openUrlInSplit(pageContextMenu.linkUrl, page.incognito)
+        }
+        MenuItem {
+            visible: pageContextMenu.linkUrl !== ""
+            height: visible ? implicitHeight : 0
+            text: "🔗  Bağlantı adresini kopyala"
+            onTriggered: page.hostWindow.copyText(pageContextMenu.linkUrl)
+        }
+        MenuSeparator {
+            visible: pageContextMenu.linkUrl !== ""
+            height: visible ? implicitHeight : 0
+        }
+
+        MenuItem { text: "←  Geri"; enabled: page.canGoBack; onTriggered: page.goBack() }
+        MenuItem { text: "→  İleri"; enabled: page.canGoForward; onTriggered: page.goForward() }
+        MenuItem { text: "↻  Yenile"; onTriggered: page.reload() }
+        MenuSeparator {}
+        MenuItem {
+            text: "★  Yer imlerine ekle / kaldır"
+            onTriggered: page.hostWindow.toggleActiveBookmark()
+        }
+        MenuItem {
+            text: "🗒  Bu sayfaya not ekle…"
+            onTriggered: page.hostWindow.openNoteDialog(page.address, page.caption, "")
+        }
+        MenuItem {
+            text: "🔎  Sayfada bul (Ctrl+F)"
+            onTriggered: page.hostWindow.openFindBar()
+        }
+        MenuItem {
+            text: page.devToolsOpen ? "⚙  Öğeyi incelemeyi kapat (F12)" : "⚙  Öğeyi incele (F12)"
+            onTriggered: page.toggleDevTools()
         }
     }
 
