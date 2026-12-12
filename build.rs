@@ -11,12 +11,18 @@ fn main() {
             "qml/AddressBar.qml",
             "qml/Sidebar.qml",
             "qml/BrowserPage.qml",
+            "qml/SettingsPage.qml",
+            "qml/StartPage.qml",
+            "qml/SiteIcon.qml",
+            "qml/DownloadsPanel.qml",
+            "qml/FlowPanel.qml",
         ]),
     )
     .qt_module("Gui")
     .qt_module("Qml")
     .qt_module("Quick")
     .qt_module("WebEngineQuick")
+    .qt_module("Network")
     .files(["src/browser.rs"]);
 
     unsafe {

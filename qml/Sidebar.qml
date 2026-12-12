@@ -24,6 +24,7 @@ Rectangle {
     signal historyRequested()
     signal notesRequested()
     signal extensionsRequested()
+    signal flowRequested()
 
     property real panelWidth: open ? 224 : 0
     Layout.fillHeight: true
@@ -173,6 +174,7 @@ Rectangle {
             ControlButton { ink: sidebar.ink; iconName: "home"; iconSize: 15; Layout.fillWidth: true; alignLeft: true; text: "Ana sayfa"; onClicked: sidebar.homeRequested() }
             ControlButton { ink: sidebar.ink; iconName: "star"; iconSize: 15; Layout.fillWidth: true; alignLeft: true; text: "Yer imleri"; onClicked: sidebar.bookmarksRequested() }
             ControlButton { ink: sidebar.ink; iconName: "note"; iconSize: 15; Layout.fillWidth: true; alignLeft: true; text: "Alıntılar & Notlar"; onClicked: sidebar.notesRequested() }
+            ControlButton { ink: sidebar.ink; iconName: "flow"; iconSize: 15; Layout.fillWidth: true; alignLeft: true; text: "Gezer Akış"; onClicked: sidebar.flowRequested() }
             ControlButton { ink: sidebar.ink; iconName: "history"; iconSize: 15; Layout.fillWidth: true; alignLeft: true; text: "Geçmiş"; onClicked: sidebar.historyRequested() }
             ControlButton { ink: sidebar.ink; iconName: "key"; iconSize: 15; Layout.fillWidth: true; alignLeft: true; text: "Şifre kasası"; onClicked: sidebar.vaultRequested() }
             ControlButton { ink: sidebar.ink; iconName: "extensions"; iconSize: 15; Layout.fillWidth: true; alignLeft: true; text: "Uzantılar"; onClicked: sidebar.extensionsRequested() }

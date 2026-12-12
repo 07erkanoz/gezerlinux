@@ -7,6 +7,7 @@ Item {
     required property var ink
     required property var tabs
     required property var activePage
+    property bool showPreviews: true
     property var primaryPage: null
     property var secondaryPage: null
     property bool canReopenClosed: false
@@ -26,7 +27,7 @@ Item {
     signal startWindowMove()
     signal toggleMaximized()
 
-    implicitHeight: 38
+    implicitHeight: 46
 
     readonly property int pinnedCount: {
         let count = 0
@@ -35,22 +36,27 @@ Item {
     }
     readonly property int normalCount: Math.max(0, tabs.length - pinnedCount)
     readonly property int pinnedWidth: 40
-    readonly property int addBtnWidth: 30
+    readonly property int tabHeight: 34
+    readonly property int tabGap: 5
+    readonly property int addBtnWidth: 34
     readonly property real normalTabWidth: {
-        const usedByPinned = pinnedCount * (pinnedWidth + 2)
+        const usedByPinned = pinnedCount * (pinnedWidth + tabGap)
         const available = Math.max(120, tabViewport.width - usedByPinned - addBtnWidth - 14)
-        if (normalCount <= 0) return 210
-        return Math.max(120, Math.min(230, Math.floor((available - (normalCount * 2)) / normalCount)))
+        if (normalCount <= 0) return 188
+        return Math.max(112, Math.min(192, Math.floor(available / normalCount) - tabGap))
     }
 
     property var hoveredPage: null
     property real hoveredX: 0
 
+    onShowPreviewsChanged: if (!showPreviews) previewPopup.close()
+
     Timer {
         id: previewShowTimer
         interval: 420
         onTriggered: {
-            if (root.hoveredPage && root.hoveredPage !== root.activePage) {
+            if (root.showPreviews && root.hoveredPage && !root.hoveredPage.authTab) {
+                root.hoveredPage.capturePreview()
                 previewPopup.targetPage = root.hoveredPage
                 previewPopup.open()
             }
@@ -71,14 +77,27 @@ Item {
         return address.replace(/^https?:\/\//, "").split("/")[0].replace(/^www\./, "")
     }
 
-    Flickable {
+    readonly property real tabsWidth: pinnedCount * (pinnedWidth + tabGap) + normalCount * (normalTabWidth + tabGap)
+
+    function revealActive() {
+        const idx = tabs.indexOf(activePage)
+        if (idx >= 0)
+            tabViewport.positionViewAtIndex(idx, ListView.Contain)
+    }
+    onActivePageChanged: Qt.callLater(revealActive)
+    onTabsChanged: Qt.callLater(revealActive)
+
+    // Sanallaştırılmış sekme şeridi: yüzlerce sekmede yalnızca görünen sekmeler çizilir.
+    ListView {
         id: tabViewport
         anchors.fill: parent
+        orientation: ListView.Horizontal
         clip: true
-        contentWidth: Math.max(width, tabRow.implicitWidth + 12)
-        contentHeight: height
-        interactive: tabRow.implicitWidth > width
+        spacing: root.tabGap
+        cacheBuffer: 320
+        interactive: contentWidth > width
         boundsBehavior: Flickable.StopAtBounds
+        model: root.tabs
 
         WheelHandler {
             enabled: tabViewport.interactive
@@ -89,11 +108,11 @@ Item {
             }
         }
 
-        // Boş alanda pencere sürükleme & çift tıkla büyütme
-        Item {
-            x: tabRow.implicitWidth
-            width: Math.max(0, tabViewport.width - x)
+        footer: Item {
+            width: Math.max(root.addBtnWidth + 10, tabViewport.width - root.tabsWidth)
             height: tabViewport.height
+
+            // Boş alanda pencere sürükleme & çift tıkla büyütme
             TapHandler {
                 acceptedButtons: Qt.LeftButton
                 onDoubleTapped: root.toggleMaximized()
@@ -103,15 +122,25 @@ Item {
                 acceptedButtons: Qt.LeftButton
                 onActiveChanged: if (active) root.startWindowMove()
             }
+
+            ControlButton {
+                ink: root.ink
+                iconName: "plus"
+                iconSize: 18
+                hint: "Yeni sekme (Ctrl+T)"
+                x: 2
+                width: root.addBtnWidth
+                height: root.tabHeight
+                anchors.verticalCenter: parent.verticalCenter
+                background: Rectangle {
+                    radius: 9
+                    color: parent.down ? root.ink.pressed : parent.hovered ? root.ink.tabHover : root.ink.tabIdle
+                    border.color: root.ink.tabIdleBorder
+                }
+                onClicked: root.newTabRequested()
+            }
         }
 
-        Row {
-            id: tabRow
-            height: parent.height
-            spacing: 2
-
-            Repeater {
-                model: root.tabs
                 delegate: Item {
                     id: tabItem
                     required property var modelData
@@ -125,47 +154,21 @@ Item {
                     readonly property bool isAudible: !!(modelData && (modelData.recentlyAudible || modelData.audioMuted))
 
                     width: isPinned ? root.pinnedWidth : root.normalTabWidth
-                    height: root.height
+                    height: root.tabHeight
+                    y: Math.round((tabViewport.height - height) / 2)
+                    Accessible.role: Accessible.PageTab
+                    Accessible.name: modelData ? modelData.caption : "Yeni sekme"
 
-                    Behavior on width { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
-
-                    // Opera/Chrome bağlantılı sekme şekli: aktifte alt araç çubuğuyla tam birleşir
                     Rectangle {
-                        id: tabBg
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.top: parent.top
-                        anchors.topMargin: tabItem.isActive ? 2 : 4
-                        anchors.bottom: parent.bottom
-                        anchors.bottomMargin: tabItem.isActive ? 0 : 4
-                        topLeftRadius: 9
-                        topRightRadius: 9
-                        bottomLeftRadius: tabItem.isActive ? 0 : 8
-                        bottomRightRadius: tabItem.isActive ? 0 : 8
+                        anchors.fill: parent
+                        radius: 9
                         color: tabItem.isActive ? root.ink.tabActive :
                                tabMouse.containsMouse ? root.ink.tabHover :
-                               root.ink.tabIdle
-                        Behavior on color { ColorAnimation { duration: 100 } }
-
-                        // Aktif sekme üst ince vurgu çizgisi
-                        Rectangle {
-                            visible: tabItem.isActive || tabItem.isSplitPeer
-                            anchors { left: parent.left; right: parent.right; top: parent.top; leftMargin: 10; rightMargin: 10 }
-                            height: 2
-                            radius: 1
-                            color: tabItem.isIncognito ? root.ink.incognito : root.ink.accent
-                            opacity: tabItem.isActive ? 1.0 : 0.55
-                        }
-                    }
-
-                    // Pasif sekmeler arası ince dikey ayırıcı
-                    Rectangle {
-                        visible: !tabItem.isActive && !tabMouse.containsMouse && tabItem.index < root.tabs.length - 1
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 1
-                        height: 16
-                        color: root.ink.hairline
+                               tabItem.isSplitPeer ? root.ink.accentSoft :
+                               tabItem.isIncognito ? root.ink.privateTab : root.ink.tabIdle
+                        border.width: 1
+                        border.color: tabItem.isActive ? (tabItem.isIncognito ? root.ink.incognito : root.ink.tabActiveBorder) :
+                                      tabItem.isSplitPeer ? root.ink.accentSoft : root.ink.tabIdleBorder
                     }
 
                     // Sabit sekme minik göstergesi
@@ -192,10 +195,15 @@ Item {
                             const pt = tabItem.mapToItem(root, tabItem.width / 2, tabItem.height)
                             root.hoveredX = pt.x
                             previewHideTimer.stop()
-                            if (previewPopup.opened && tabItem.modelData !== root.activePage)
-                                previewPopup.targetPage = tabItem.modelData
-                            else
+                            if (previewPopup.opened) {
+                                if (tabItem.modelData.authTab) previewPopup.close()
+                                else {
+                                    previewPopup.targetPage = tabItem.modelData
+                                    tabItem.modelData.capturePreview()
+                                }
+                            } else if (root.showPreviews) {
                                 previewShowTimer.restart()
+                            }
                         }
                         onExited: {
                             if (root.hoveredPage === tabItem.modelData)
@@ -258,15 +266,15 @@ Item {
                     }
 
                     RowLayout {
-                        anchors.fill: tabBg
-                        anchors.leftMargin: tabItem.isPinned ? 0 : 10
-                        anchors.rightMargin: tabItem.isPinned ? 0 : 6
+                        anchors.fill: parent
+                        anchors.leftMargin: tabItem.isPinned ? 0 : 11
+                        anchors.rightMargin: tabItem.isPinned ? 0 : 7
                         spacing: 7
 
                         // Favicon / yükleme halkası / gizli ikonu
                         Item {
-                            Layout.preferredWidth: 16
-                            Layout.preferredHeight: 16
+                            Layout.preferredWidth: 18
+                            Layout.preferredHeight: 18
                             Layout.alignment: tabItem.isPinned ? Qt.AlignCenter : Qt.AlignVCenter
                             Layout.fillWidth: tabItem.isPinned
 
@@ -297,20 +305,20 @@ Item {
                             Image {
                                 id: favicon
                                 anchors.centerIn: parent
-                                width: 15
-                                height: 15
+                                width: 16
+                                height: 16
                                 visible: !tabItem.isLoading && !tabItem.isIncognito && status === Image.Ready
                                 source: tabItem.modelData ? (tabItem.modelData.home ? root.logoUrl : tabItem.modelData.iconUrl) : ""
+                                sourceSize: Qt.size(24, 24)
                                 fillMode: Image.PreserveAspectFit
                                 smooth: true
-                                mipmap: true
                             }
 
                             Icon {
                                 anchors.centerIn: parent
                                 visible: !tabItem.isLoading && (tabItem.isIncognito || !favicon.visible)
                                 name: tabItem.isIncognito ? "incognito" : "globe"
-                                size: 15
+                                size: 17
                                 color: tabItem.isIncognito ? root.ink.incognito : root.ink.muted
                             }
                         }
@@ -319,10 +327,13 @@ Item {
                             visible: !tabItem.isPinned
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
-                            text: tabItem.modelData ? tabItem.modelData.caption : "Yeni sekme"
+                            Layout.alignment: Qt.AlignVCenter
+                            text: tabItem.modelData ? (tabItem.modelData.caption === tabItem.modelData.address
+                                                       ? root.siteOf(tabItem.modelData.address) : tabItem.modelData.caption)
+                                                   : "Yeni sekme"
                             color: tabItem.isActive ? root.ink.text : root.ink.muted
-                            font.pixelSize: 12
-                            font.weight: tabItem.isActive ? Font.Medium : Font.Normal
+                            font.pixelSize: 13
+                            font.weight: tabItem.isActive ? Font.DemiBold : Font.Medium
                             elide: Text.ElideRight
                             verticalAlignment: Text.AlignVCenter
                         }
@@ -351,18 +362,20 @@ Item {
                         // Kapat düğmesi (ince SVG X)
                         Button {
                             visible: !tabItem.isPinned
-                            opacity: (tabItem.isActive || tabMouse.containsMouse || hovered) ? 1.0 : 0.0
+                            opacity: (tabItem.isActive || tabMouse.containsMouse || hovered || visualFocus) ? 1.0 : 0.0
                             Layout.preferredWidth: 20
                             Layout.preferredHeight: 20
                             flat: true
                             hoverEnabled: true
                             padding: 0
                             Behavior on opacity { NumberAnimation { duration: 90 } }
-                            contentItem: Icon {
-                                anchors.centerIn: parent
-                                name: "close"
-                                size: 12
-                                color: parent.hovered ? root.ink.text : root.ink.muted
+                            contentItem: Item {
+                                Icon {
+                                    anchors.centerIn: parent
+                                    name: "close"
+                                    size: 15
+                                    color: tabItem.isActive ? root.ink.text : root.ink.muted
+                                }
                             }
                             background: Rectangle {
                                 radius: 6
@@ -423,28 +436,15 @@ Item {
                         }
                     }
                 }
-            }
-
-            ControlButton {
-                ink: root.ink
-                iconName: "plus"
-                iconSize: 15
-                hint: "Yeni sekme (Ctrl+T)"
-                width: root.addBtnWidth
-                height: 30
-                anchors.verticalCenter: parent.verticalCenter
-                onClicked: root.newTabRequested()
-            }
-        }
     }
 
-    // Opera tarzı canlı sekme önizleme kartı
+    // Sekme önizlemesi
     Popup {
         id: previewPopup
         property var targetPage: null
         x: Math.max(8, Math.min(root.width - width - 8, root.hoveredX - width / 2))
         y: root.height + 6
-        width: 264
+        width: 318
         padding: 10
         closePolicy: Popup.NoAutoClose
         opacity: opened ? 1.0 : 0.0
@@ -475,7 +475,7 @@ Item {
             }
             Rectangle {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 136
+                Layout.preferredHeight: 166
                 radius: 9
                 clip: true
                 color: root.ink.canvas
@@ -493,7 +493,7 @@ Item {
                 Label {
                     anchors.centerIn: parent
                     visible: !(previewPopup.targetPage && previewPopup.targetPage.previewUrl.toString() !== "")
-                    text: "Önizleme hazırlanıyor…"
+                    text: previewPopup.targetPage && previewPopup.targetPage.loading ? "Sayfa yükleniyor…" : "Önizleme yok"
                     color: root.ink.muted
                     font.pixelSize: 12
                 }

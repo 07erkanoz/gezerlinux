@@ -1,6 +1,21 @@
 (() => {
     if (window.__gezerAutofillInstalled) return;
+    if (window !== window.top || !["https:", "http:"].includes(location.protocol)) return;
     window.__gezerAutofillInstalled = true;
+
+    let receiver = null;
+    let pending = null;
+    if (typeof QWebChannel === "function" && globalThis.qt?.webChannelTransport) {
+        new QWebChannel(qt.webChannelTransport, (channel) => {
+            receiver = channel.objects.credentials;
+            if (receiver && pending) receiver.capture(...pending);
+            pending = null;
+        });
+    }
+
+    function loginPassword(el) {
+        return el && !el.disabled && !el.readOnly && el.autocomplete !== "new-password" && isVisible(el);
+    }
 
     const nativeInputValueSetter = Object.getOwnPropertyDescriptor(
         window.HTMLInputElement.prototype,
@@ -77,86 +92,79 @@
 
     let lastSentKey = "";
     function reportCredentials(passEl) {
-        if (!passEl || !passEl.value) return;
+        if (!loginPassword(passEl) || !passEl.value || window.__gezerSubmitting) return;
         const userEl = findUsernameField(passEl);
-        const username = userEl ? userEl.value.trim() : "";
+        const username = userEl?.value.trim();
         const password = passEl.value;
         if (!username || !password) return;
-        const key = `${location.origin}\0${username}\0${password}`;
+        const key = username + "\0" + password;
         if (key === lastSentKey) return;
         lastSentKey = key;
-        console.debug(
-            "__GEZER_CRED__:" +
-                JSON.stringify({
-                    origin: location.origin,
-                    username,
-                    password,
-                })
-        );
+        if (receiver) receiver.capture(location.origin, username, password);
+        else pending = [location.origin, username, password];
     }
 
-    function scanAndReport() {
-        const passFields = document.querySelectorAll('input[type="password"]');
-        for (const passEl of passFields) {
-            if (passEl.value) {
-                reportCredentials(passEl);
-                return;
-            }
-        }
-    }
-
-    document.addEventListener("submit", (e) => {
-        const form = e.target;
-        if (!form || !form.querySelector) return;
-        const passEl = form.querySelector('input[type="password"]');
+    document.addEventListener("submit", (event) => {
+        if (!event.isTrusted) return;
+        const passEl = event.target?.querySelector?.('input[type="password"]');
         if (passEl) reportCredentials(passEl);
     }, true);
 
-    document.addEventListener("click", (e) => {
-        const btn = e.target?.closest?.('button, input[type="submit"], input[type="button"], [role="button"]');
-        if (btn) scanAndReport();
+    document.addEventListener("click", (event) => {
+        if (!event.isTrusted) return;
+        const button = event.target?.closest?.('button, input[type="submit"], input[type="button"], [role="button"]');
+        const scope = button?.form || button?.closest("form, section, main") || document;
+        const passEl = Array.from(scope.querySelectorAll('input[type="password"]')).find(loginPassword);
+        if (button && passEl && button === findSubmitButton(passEl)) reportCredentials(passEl);
     }, true);
 
-    document.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" && e.target?.tagName === "INPUT") {
-            scanAndReport();
-        }
+    document.addEventListener("keydown", (event) => {
+        if (!event.isTrusted || event.key !== "Enter" || !event.target?.matches?.("input")) return;
+        const passEl = (event.target.form || document).querySelector('input[type="password"]');
+        if (passEl && (event.target === passEl || event.target === findUsernameField(passEl)))
+            reportCredentials(passEl);
     }, true);
 
     // Dışarıdan (QML runJavaScript) çağrılan doldurma + isteğe bağlı otomatik giriş
-    window.__gezerFill = (username, password, autoLogin, force) => {
+    let fillObserver = null;
+    window.__gezerFill = (origin, username, password, autoLogin, force) => {
+        if (location.origin !== origin) return false;
+        fillObserver?.disconnect();
+        fillObserver = null;
         const tryFill = () => {
-            const passFields = Array.from(document.querySelectorAll('input[type="password"]')).filter(
-                (el) => !el.disabled && !el.readOnly && isVisible(el)
-            );
+            const passFields = Array.from(document.querySelectorAll('input[type="password"]')).filter(loginPassword);
             if (!passFields.length) return false;
 
             const passEl = passFields[0];
             const userEl = findUsernameField(passEl);
 
-            if (!force && passEl.value && passEl.value !== password) {
-                return true;
-            }
+            if (!force && ((passEl.value && passEl.value !== password) ||
+                           (userEl?.value && userEl.value !== username))) return true;
 
             if (userEl && (force || !userEl.value)) {
                 setInputValue(userEl, username);
             }
             setInputValue(passEl, password);
 
-            if (autoLogin) {
+            if (autoLogin && userEl) {
                 const lockKey = "__gezer_autologin_done_" + location.origin;
-                if (!sessionStorage.getItem(lockKey)) {
-                    sessionStorage.setItem(lockKey, "1");
-                    setTimeout(() => {
+                setTimeout(() => {
+                    if (!loginPassword(passEl) || passEl.value !== password || userEl.value !== username) return;
+                    if (!force) {
+                        try {
+                            if (sessionStorage.getItem(lockKey)) return;
+                            sessionStorage.setItem(lockKey, "1");
+                        } catch (_) { return; }
+                    }
+                    window.__gezerSubmitting = true;
+                    try {
                         const btn = findSubmitButton(passEl);
-                        if (btn) {
-                            btn.click();
-                        } else if (passEl.form) {
-                            if (passEl.form.requestSubmit) passEl.form.requestSubmit();
-                            else passEl.form.submit();
-                        }
-                    }, 180);
-                }
+                        if (btn) btn.click();
+                        else if (passEl.form) passEl.form.requestSubmit();
+                    } finally {
+                        window.__gezerSubmitting = false;
+                    }
+                }, 180);
             }
             return true;
         };
@@ -167,6 +175,7 @@
         const observer = new MutationObserver(() => {
             if (tryFill()) observer.disconnect();
         });
+        fillObserver = observer;
         observer.observe(document.documentElement, { childList: true, subtree: true });
         setTimeout(() => observer.disconnect(), 6000);
         return false;

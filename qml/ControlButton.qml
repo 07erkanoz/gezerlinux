@@ -7,7 +7,7 @@ Button {
     property var ink
     property string iconName: ""
     property color iconColor: "transparent"
-    property int iconSize: 16
+    property int iconSize: 18
     property string hint: ""
     property bool chosen: false
     property bool alignLeft: false
@@ -48,6 +48,8 @@ Button {
                 size: control.iconSize
                 color: control.resolvedColor
                 Layout.alignment: Qt.AlignVCenter
+                Layout.preferredWidth: control.iconSize
+                Layout.preferredHeight: control.iconSize
             }
 
             Label {

@@ -1,7 +1,12 @@
 use crate::{
     adblock::AdblockEngine,
+    avukatos,
+    downloads::{self, Manager as Downloads},
+    favicon,
+    flow::{Flow, TabRef},
     ipc,
     library::{LibraryStore, pdf_output_path},
+    media,
     permissions::PermissionStore,
     vault::VaultStore,
 };
@@ -30,10 +35,21 @@ mod ffi {
     unsafe extern "C++" {
         include!("adblock_interceptor.h");
         type QQuickWebEngineProfile;
+        type QQuickWindow;
+
+        #[namespace = "GezerBridge"]
+        #[rust_name = "watch_web_surface_cpp"]
+        unsafe fn watchWebSurface(window: *mut QQuickWindow);
 
         #[namespace = "GezerBridge"]
         #[rust_name = "attach_adblock_cpp"]
         unsafe fn attachAdblock(profile: *mut QQuickWebEngineProfile);
+        #[namespace = "GezerBridge"]
+        #[rust_name = "web_channel_script_cpp"]
+        fn webChannelScript() -> QString;
+        #[namespace = "GezerBridge"]
+        #[rust_name = "cookie_header_cpp"]
+        fn cookieHeader(url: &QString) -> QString;
     }
 
     unsafe extern "C++" {
@@ -63,6 +79,12 @@ mod ffi {
         #[qinvokable]
         fn avukatos_bridge_script(self: &Browser) -> QString;
         #[qinvokable]
+        fn avukatos_ping(self: &Browser) -> QString;
+        #[qinvokable]
+        fn avukatos_flow(self: &Browser, json: &QString, expires: i64, now: i64) -> QString;
+        #[qinvokable]
+        fn avukatos_callback(self: &Browser, url: &QString, profile: &QString, state: &QString) -> QString;
+        #[qinvokable]
         fn reader_script(self: &Browser) -> QString;
         #[qinvokable]
         fn bundled_extension_dirs(self: &Browser) -> QString;
@@ -70,6 +92,8 @@ mod ffi {
         // Reklam engelleyici
         #[qinvokable]
         unsafe fn attach_adblock(self: &Browser, profile: *mut QQuickWebEngineProfile);
+        #[qinvokable]
+        unsafe fn watch_web_surface(self: &Browser, window: *mut QQuickWindow);
         #[qinvokable]
         fn adblock_is_site_allowed(self: &Browser, url: &QString) -> bool;
         #[qinvokable]
@@ -168,6 +192,8 @@ mod ffi {
         #[qinvokable]
         fn history_record(self: Pin<&mut Browser>, url: &QString, title: &QString);
         #[qinvokable]
+        fn history_flush(self: &Browser) -> bool;
+        #[qinvokable]
         fn history_clear(self: Pin<&mut Browser>) -> bool;
         #[qinvokable]
         fn notes_list(self: &Browser, query: &QString) -> QString;
@@ -196,6 +222,106 @@ mod ffi {
         fn initial_page(self: &Browser) -> QString;
         #[qinvokable]
         fn smoke_test(self: &Browser) -> bool;
+        #[qinvokable]
+        fn set_search_engine(self: &Browser, name: &QString);
+        #[qinvokable]
+        fn open_external_url(self: &Browser, url: &QString) -> bool;
+        #[qinvokable]
+        fn default_browser_status(self: &Browser) -> bool;
+        #[qinvokable]
+        fn make_default_browser(self: &Browser) -> bool;
+        #[qinvokable]
+        fn about_info(self: &Browser) -> QString;
+        #[qinvokable]
+        fn browser_import_sources(self: &Browser) -> QString;
+        #[qinvokable]
+        fn browser_import(self: &Browser, id: &QString) -> i32;
+        #[qinvokable]
+        fn ada_layout(self: &Browser) -> QString;
+        #[qinvokable]
+        fn share_save_markdown(self: &Browser, title: &QString, text: &QString) -> QString;
+
+        // Site simgeleri
+        #[qinvokable]
+        fn favicon_for(self: &Browser, url: &QString) -> QString;
+        #[qinvokable]
+        fn favicon_generation(self: &Browser) -> i32;
+        #[qinvokable]
+        fn favicon_busy(self: &Browser) -> bool;
+
+        // İndirme yöneticisi ve medya yakalama
+        #[qinvokable]
+        fn dl_add(self: &Browser, url: &QString, name: &QString, referer: &QString, user_agent: &QString) -> QString;
+        #[qinvokable]
+        fn dl_add_media(self: &Browser, page_url: &QString, format: &QString, title: &QString, user_agent: &QString) -> QString;
+        #[qinvokable]
+        fn dl_list(self: &Browser) -> QString;
+        #[qinvokable]
+        fn dl_active_count(self: &Browser) -> i32;
+        #[qinvokable]
+        fn dl_pause(self: &Browser, id: &QString);
+        #[qinvokable]
+        fn dl_resume(self: &Browser, id: &QString);
+        #[qinvokable]
+        fn dl_cancel(self: &Browser, id: &QString);
+        #[qinvokable]
+        fn dl_remove(self: &Browser, id: &QString, delete_file: bool);
+        #[qinvokable]
+        fn dl_pause_all(self: &Browser);
+        #[qinvokable]
+        fn dl_resume_all(self: &Browser);
+        #[qinvokable]
+        fn dl_clear_finished(self: &Browser);
+        #[qinvokable]
+        fn dl_open(self: &Browser, id: &QString) -> bool;
+        #[qinvokable]
+        fn dl_open_folder(self: &Browser, id: &QString) -> bool;
+        #[qinvokable]
+        fn dl_record_browser(self: &Browser, url: &QString, path: &QString, size: i64);
+        #[qinvokable]
+        fn dl_set_connections(self: &Browser, n: i32);
+        #[qinvokable]
+        fn ytdlp_available(self: &Browser) -> bool;
+        #[qinvokable]
+        fn media_for(self: &Browser, url: &QString) -> QString;
+        #[qinvokable]
+        fn media_forget(self: &Browser, url: &QString);
+
+        // Gezer Akış (paylaşım + devam et)
+        #[qinvokable]
+        fn flow_state(self: &Browser) -> QString;
+        #[qinvokable]
+        fn flow_generation(self: &Browser) -> i32;
+        #[qinvokable]
+        fn flow_take_unread(self: &Browser) -> i32;
+        #[qinvokable]
+        fn flow_set_enabled(self: &Browser, enabled: bool) -> bool;
+        #[qinvokable]
+        fn flow_set_name(self: &Browser, name: &QString);
+        #[qinvokable]
+        fn flow_pair_begin(self: &Browser) -> bool;
+        #[qinvokable]
+        fn flow_set_server(self: &Browser, server: &QString) -> bool;
+        #[qinvokable]
+        fn flow_library_generation(self: &Browser) -> i32;
+        #[qinvokable]
+        fn flow_pair_with(self: &Browser, code: &QString) -> bool;
+        #[qinvokable]
+        fn flow_remove_device(self: &Browser, id: &QString);
+        #[qinvokable]
+        fn flow_items(self: &Browser) -> QString;
+        #[qinvokable]
+        fn flow_send(self: &Browser, target: &QString, kind: &QString, title: &QString, url: &QString, text: &QString) -> bool;
+        #[qinvokable]
+        fn flow_delete_item(self: &Browser, id: &QString);
+        #[qinvokable]
+        fn flow_clear(self: &Browser);
+        #[qinvokable]
+        fn flow_remote_tabs(self: &Browser) -> QString;
+        #[qinvokable]
+        fn flow_refresh_tabs(self: &Browser);
+        #[qinvokable]
+        fn flow_set_local_tabs(self: &Browser, json: &QString);
     }
 }
 
@@ -209,7 +335,17 @@ pub struct BrowserState;
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 struct Session {
-    dark: bool,
+    dark: Option<bool>,
+    #[serde(rename = "themeMode")]
+    theme_mode: String,
+    #[serde(rename = "browserLayout")]
+    browser_layout: String,
+    background: String,
+    wallpaper: String,
+    #[serde(rename = "tabPreviews")]
+    tab_previews: Option<bool>,
+    #[serde(rename = "sleepTabs")]
+    sleep_tabs: Option<bool>,
     #[serde(rename = "panelOpen")]
     panel_open: Option<bool>,
     current: usize,
@@ -224,6 +360,24 @@ struct Session {
     split: Option<[usize; 2]>,
     workspaces: Vec<Workspace>,
     shortcuts: Vec<Shortcut>,
+    #[serde(rename = "homeImage")]
+    home_image: String,
+    #[serde(rename = "homeDim")]
+    home_dim: Option<f64>,
+    #[serde(rename = "homeClock")]
+    home_clock: Option<bool>,
+    #[serde(rename = "bookmarksBar")]
+    bookmarks_bar: Option<bool>,
+    #[serde(rename = "fastDownloads")]
+    fast_downloads: Option<bool>,
+    #[serde(rename = "downloadConnections")]
+    download_connections: Option<u32>,
+    #[serde(rename = "maxLiveTabs")]
+    max_live_tabs: Option<u32>,
+    #[serde(rename = "searchEngine")]
+    search_engine: String,
+    #[serde(rename = "hiddenShortcuts")]
+    hidden_shortcuts: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -251,6 +405,32 @@ fn host_of(address: &str) -> String {
         .unwrap_or_default()
 }
 
+const SEARCH_ENGINES: [(&str, &str); 6] = [
+    ("google", "https://www.google.com/search?q="),
+    ("duckduckgo", "https://duckduckgo.com/?q="),
+    ("bing", "https://www.bing.com/search?q="),
+    ("yandex", "https://yandex.com.tr/search/?text="),
+    ("startpage", "https://www.startpage.com/do/search?q="),
+    ("brave", "https://search.brave.com/search?q="),
+];
+
+static SEARCH_ENGINE: Mutex<&'static str> = Mutex::new("https://www.google.com/search?q=");
+
+/// Yerel dosya: `file://` adresi veya mutlak yol (dosya yöneticisinden "Gezer ile aç").
+fn local_file(text: &str) -> Option<String> {
+    if let Ok(url) = Url::parse(text) {
+        if url.scheme() == "file" {
+            return url.to_file_path().ok().filter(|p| p.exists()).map(|_| url.to_string());
+        }
+        return None;
+    }
+    let path = PathBuf::from(text);
+    if path.is_absolute() && path.exists() {
+        return Url::from_file_path(path).ok().map(|u| u.to_string());
+    }
+    None
+}
+
 fn destination(input: &str) -> String {
     let text = input.trim();
     if text.is_empty() {
@@ -258,6 +438,9 @@ fn destination(input: &str) -> String {
     }
     if is_web(text) {
         return text.to_owned();
+    }
+    if let Some(file) = local_file(text) {
+        return file;
     }
     let host = text.split('/').next().unwrap_or_default();
     let address = format!("https://{text}");
@@ -268,11 +451,113 @@ fn destination(input: &str) -> String {
         return address;
     }
     let query: String = form_urlencoded::byte_serialize(text.as_bytes()).collect();
-    format!("https://www.google.com/search?q={query}")
+    let engine = SEARCH_ENGINE.lock().map(|e| *e).unwrap_or(SEARCH_ENGINES[0].1);
+    format!("{engine}{query}")
+}
+
+/// Web dışı adresler (mailto:, tel:, zoommtg:, vscode:// …) sistemdeki uygulamaya verilir.
+/// Tarayıcı içinde anlamı olan veya tehlikeli şemalar asla dışarı verilmez.
+fn external_scheme_allowed(raw: &str) -> bool {
+    let Ok(url) = Url::parse(raw.trim()) else { return false };
+    let scheme = url.scheme();
+    !matches!(
+        scheme,
+        "http" | "https" | "file" | "javascript" | "data" | "blob" | "about" | "chrome" | "qrc"
+            | "view-source" | "filesystem" | "ws" | "wss" | "ftp" | "devtools" | "chrome-extension"
+    ) && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
+fn resolve_request(request: ipc::Request) -> String {
+    let urls: Vec<String> = request
+        .urls
+        .iter()
+        .map(|u| {
+            if u.trim().to_ascii_lowercase().starts_with("gezer-esitle:") {
+                // Eşleştirme bağlantısı: kendiliğinden katılmaz, kullanıcıya sorulur.
+                format!("pair:{}", u.trim())
+            } else if external_scheme_allowed(u) {
+                format!("external:{u}")
+            } else {
+                destination(u)
+            }
+        })
+        .filter(|u| !u.is_empty())
+        .collect();
+    serde_json::json!({ "urls": urls, "incognito": request.incognito }).to_string()
+}
+
+/// LifeOS Ada (üst ortadaki ada) çalışıyor mu, nerede ve ne büyüklükte?
+/// Odak düzeninin yüzen çubuğu onun altında durur ki üst üste binmesinler.
+fn ada_layout_json() -> String {
+    let running = fs::read_dir("/proc").ok().is_some_and(|dir| {
+        dir.flatten().any(|e| {
+            e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit())
+                && fs::read_to_string(e.path().join("comm")).is_ok_and(|c| c.trim() == "lifeos-ada")
+        })
+    });
+    let rc = env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .and_then(|d| fs::read_to_string(d.join("lifeos-adarc")).ok())
+        .unwrap_or_default();
+    let mut section = String::new();
+    let mut get = std::collections::HashMap::new();
+    for line in rc.lines().map(str::trim) {
+        if line.starts_with('[') {
+            section = line.to_owned();
+        } else if section == "[Genel]" {
+            if let Some((k, v)) = line.split_once('=') {
+                get.insert(k.trim().to_ascii_lowercase(), v.trim().to_owned());
+            }
+        }
+    }
+    let size = get.get("boyut").map(String::as_str).unwrap_or("orta");
+    let zoom = match size {
+        "kucuk" => 0.88,
+        "buyuk" => 1.18,
+        _ => 1.0,
+    };
+    // Ada'nın boştaki yüksekliği 34·zoom, üstüne gelince +6; altında 12 px boşluk.
+    let gap = if running { (34.0 * zoom + 6.0 + 12.0_f64).round() as i64 + 4 } else { 0 };
+    serde_json::json!({
+        "running": running,
+        "position": get.get("konum").cloned().unwrap_or_else(|| "orta".into()),
+        "visibility": get.get("gorunurluk").cloned().unwrap_or_else(|| "akilli".into()),
+        "gap": gap,
+    })
+    .to_string()
+}
+
+fn command_output(program: &str, args: &[&str]) -> Option<String> {
+    Command::new(program)
+        .args(args)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+}
+
+fn chromium_version() -> String {
+    // Qt WebEngine'in kendi kullanıcı aracısı Chromium sürümünü taşır; QML tarafı da gösterir.
+    String::new()
 }
 
 impl Session {
     fn clean(mut self) -> Self {
+        if !Url::parse(&self.wallpaper).is_ok_and(|url| url.to_file_path().is_ok()) {
+            self.wallpaper.clear();
+        }
+        if !Url::parse(&self.home_image).is_ok_and(|url| url.to_file_path().is_ok()) {
+            self.home_image.clear();
+        }
+        self.home_dim = self.home_dim.map(|d| d.clamp(0.0, 0.8));
+        self.download_connections = self.download_connections.map(|n| n.clamp(1, 16));
+        self.max_live_tabs = self.max_live_tabs.map(|n| n.clamp(2, 60));
+        if !SEARCH_ENGINES.iter().any(|(name, _)| *name == self.search_engine) {
+            self.search_engine = "google".into();
+        }
+        self.hidden_shortcuts.retain(|a| is_web(a));
+        self.hidden_shortcuts.truncate(20);
         self.urls.truncate(100);
         for url in &mut self.urls {
             if !is_web(url) {
@@ -322,8 +607,11 @@ fn vault_store() -> Option<VaultStore> {
     Some(VaultStore::new(config_dir()?))
 }
 
-fn library_store() -> Option<LibraryStore> {
-    Some(LibraryStore::new(config_dir()?))
+pub(crate) fn library_store() -> Option<&'static LibraryStore> {
+    static LIBRARY: OnceLock<Option<LibraryStore>> = OnceLock::new();
+    LIBRARY
+        .get_or_init(|| config_dir().map(LibraryStore::new))
+        .as_ref()
 }
 
 fn permission_store() -> Option<PermissionStore> {
@@ -391,32 +679,48 @@ fn discover_extensions() -> Vec<String> {
     found
 }
 
-fn detect_wallpaper() -> String {
-    let candidates = [
-        "/usr/share/wallpapers/LifeOS-Ortakoy/contents/images/3840x1867.jpg",
-        "/usr/share/wallpapers/Next/contents/images/3840x2160.png",
-    ];
-    for path in candidates {
-        if PathBuf::from(path).is_file() {
-            return format!("file://{path}");
+fn plasma_wallpaper(content: &str) -> Option<Url> {
+    let mut wallpaper_section = false;
+    for line in content.lines().map(str::trim) {
+        if line.starts_with('[') {
+            wallpaper_section = line.starts_with("[Containments]")
+                && line.ends_with("[Wallpaper][org.kde.image][General]");
         }
-    }
-    if let Some(base) = config_base() {
-        let plasma = base.join("plasma-org.kde.plasma.desktop-appletsrc");
-        if let Ok(content) = fs::read_to_string(plasma) {
-            for line in content.lines() {
-                if let Some(rest) = line.strip_prefix("Image=") {
-                    let trimmed = rest.trim();
-                    let raw = trimmed.strip_prefix("file://").unwrap_or(trimmed);
-                    let p = PathBuf::from(raw);
-                    if p.is_file() {
-                        return format!("file://{raw}");
-                    }
-                }
+        if !wallpaper_section {
+            continue;
+        }
+        let Some(value) = line.strip_prefix("Image=").map(str::trim) else {
+            continue;
+        };
+        let url = if value.starts_with('/') {
+            Url::from_file_path(value).ok()
+        } else {
+            Url::parse(value).ok()
+        };
+        if let Some(url) = url {
+            if url.to_file_path().is_ok_and(|path| path.is_file()) {
+                return Some(url);
             }
         }
     }
-    String::new()
+    None
+}
+
+fn detect_wallpaper() -> String {
+    let configured = config_base()
+        .and_then(|base| fs::read_to_string(base.join("plasma-org.kde.plasma.desktop-appletsrc")).ok())
+        .and_then(|content| plasma_wallpaper(&content));
+    let wallpaper = configured.or_else(|| {
+        [
+            "/usr/share/wallpapers/LifeOS-Ortakoy/contents/images/3840x1867.jpg",
+            "/usr/share/wallpapers/Next/contents/images/3840x2160.png",
+        ]
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|path| path.is_file())
+        .and_then(|path| Url::from_file_path(path).ok())
+    });
+    wallpaper.map(|url| url.to_string()).unwrap_or_default()
 }
 
 impl ffi::Browser {
@@ -479,11 +783,31 @@ impl ffi::Browser {
     }
 
     fn autofill_script(&self) -> QString {
-        QString::from(include_str!("scripts/autofill.js"))
+        let channel = ffi::web_channel_script_cpp().to_string();
+        QString::from(format!("{channel}\n{}", include_str!("scripts/autofill.js")).as_str())
     }
 
     fn avukatos_bridge_script(&self) -> QString {
         QString::from(include_str!("scripts/avukatos_bridge.js"))
+    }
+
+    fn avukatos_ping(&self) -> QString {
+        QString::from(avukatos::ping().to_string().as_str())
+    }
+
+    fn avukatos_flow(&self, json: &QString, expires: i64, now: i64) -> QString {
+        let result = serde_json::from_str(&json.to_string())
+            .map_err(|_| "Geçersiz giriş akışı.")
+            .and_then(|flow| avukatos::validate(flow, expires, now))
+            .unwrap_or_else(|error| serde_json::json!({ "ok": false, "kod": "gecersiz", "error": error }));
+        QString::from(result.to_string().as_str())
+    }
+
+    fn avukatos_callback(&self, url: &QString, profile: &QString, state: &QString) -> QString {
+        let profile = serde_json::from_value(serde_json::Value::String(profile.to_string()));
+        let result = profile.ok()
+            .and_then(|profile| avukatos::callback(&url.to_string(), profile, &state.to_string()));
+        QString::from(serde_json::to_string(&result).unwrap_or_else(|_| "null".into()).as_str())
     }
 
     fn reader_script(&self) -> QString {
@@ -500,6 +824,10 @@ impl ffi::Browser {
         if !profile.is_null() {
             unsafe { ffi::attach_adblock_cpp(profile) };
         }
+    }
+
+    unsafe fn watch_web_surface(&self, window: *mut ffi::QQuickWindow) {
+        unsafe { ffi::watch_web_surface_cpp(window) };
     }
 
     fn adblock_is_site_allowed(&self, url: &QString) -> bool {
@@ -693,13 +1021,19 @@ impl ffi::Browser {
         url: &QString,
         folder: &QString,
     ) -> bool {
-        library_store().is_some_and(|l| {
+        let changed = library_store().is_some_and(|l| {
             l.toggle_bookmark(&title.to_string(), &url.to_string(), &folder.to_string())
-        })
+        });
+        Flow::global().poke();
+        changed
     }
 
     fn bookmark_remove(self: Pin<&mut Self>, url: &QString) -> bool {
-        library_store().is_some_and(|l| l.remove_bookmark(&url.to_string()))
+        let changed = library_store().is_some_and(|l| l.remove_bookmark(&url.to_string()));
+        if changed {
+            Flow::global().poke();
+        }
+        changed
     }
 
     fn bookmarks_import_file(self: Pin<&mut Self>, file_url: &QString) -> i32 {
@@ -712,9 +1046,13 @@ impl ffi::Browser {
         let Ok(html) = fs::read_to_string(path_str) else {
             return -1;
         };
-        library_store()
+        let count = library_store()
             .map(|l| l.import_bookmarks_html(&html) as i32)
-            .unwrap_or(0)
+            .unwrap_or(0);
+        if count > 0 {
+            Flow::global().poke();
+        }
+        count
     }
 
     fn history_list(&self, query: &QString) -> QString {
@@ -728,6 +1066,10 @@ impl ffi::Browser {
         if let Some(lib) = library_store() {
             lib.record_visit(&url.to_string(), &title.to_string());
         }
+    }
+
+    fn history_flush(&self) -> bool {
+        library_store().is_none_or(LibraryStore::flush_history)
     }
 
     fn history_clear(self: Pin<&mut Self>) -> bool {
@@ -749,7 +1091,7 @@ impl ffi::Browser {
         note: &QString,
         collection: &QString,
     ) -> bool {
-        library_store().is_some_and(|l| {
+        let changed = library_store().is_some_and(|l| {
             l.add_note(
                 &url.to_string(),
                 &page_title.to_string(),
@@ -757,11 +1099,19 @@ impl ffi::Browser {
                 &note.to_string(),
                 &collection.to_string(),
             )
-        })
+        });
+        if changed {
+            Flow::global().poke();
+        }
+        changed
     }
 
     fn note_delete(self: Pin<&mut Self>, id: &QString) -> bool {
-        library_store().is_some_and(|l| l.delete_note(&id.to_string()))
+        let changed = library_store().is_some_and(|l| l.delete_note(&id.to_string()));
+        if changed {
+            Flow::global().poke();
+        }
+        changed
     }
 
     fn suggest(&self, query: &QString) -> QString {
@@ -779,31 +1129,310 @@ impl ffi::Browser {
         Command::new("xdg-open").arg(path.to_string()).spawn().is_ok()
     }
 
+    /// Başka uygulamadan gelen isteği JSON olarak verir: {"urls": [...], "incognito": bool}.
     fn poll_incoming_url(&self) -> QString {
         match ipc::poll_incoming() {
-            Some(msg) => {
-                if msg == "__FOCUS__" {
-                    QString::from("__FOCUS__")
-                } else {
-                    QString::from(destination(&msg).as_str())
+            Some(request) => {
+                if !request.token.is_empty() {
+                    // Wayland: Qt pencereyi öne getirirken bu belirteci kullanır.
+                    // SAFETY: QML zamanlayıcısından, ana iş parçacığında çağrılır.
+                    unsafe { env::set_var("XDG_ACTIVATION_TOKEN", &request.token) };
                 }
+                QString::from(resolve_request(request).as_str())
             }
             None => QString::from(""),
         }
     }
 
     fn initial_page(&self) -> QString {
-        let page = env::args().skip(1).find(|arg| !arg.starts_with('-'));
-        QString::from(
-            page.as_deref()
-                .map(destination)
-                .unwrap_or_default()
-                .as_str(),
-        )
+        let mut request = ipc::Request::from_args(env::args().skip(1));
+        request.token.clear();
+        QString::from(resolve_request(request).as_str())
     }
 
     fn smoke_test(&self) -> bool {
         env::args().any(|arg| arg == "--smoke-test")
+    }
+
+    fn set_search_engine(&self, name: &QString) {
+        let name = name.to_string();
+        if let Some((_, url)) = SEARCH_ENGINES.iter().find(|(n, _)| *n == name) {
+            if let Ok(mut e) = SEARCH_ENGINE.lock() {
+                *e = url;
+            }
+        }
+    }
+
+    fn open_external_url(&self, url: &QString) -> bool {
+        let raw = url.to_string();
+        external_scheme_allowed(&raw) && Command::new("xdg-open").arg(raw).spawn().is_ok()
+    }
+
+    fn default_browser_status(&self) -> bool {
+        command_output("xdg-settings", &["get", "default-web-browser"])
+            .is_some_and(|v| v == "tr.com.lifeos.Gezer.desktop")
+    }
+
+    fn make_default_browser(&self) -> bool {
+        let desktop = "tr.com.lifeos.Gezer.desktop";
+        let ok = Command::new("xdg-settings")
+            .args(["set", "default-web-browser", desktop])
+            .status()
+            .is_ok_and(|s| s.success());
+        let _ = Command::new("xdg-mime")
+            .args([
+                "default", desktop, "x-scheme-handler/http", "x-scheme-handler/https",
+                "text/html", "application/xhtml+xml",
+            ])
+            .status();
+        ok || self.default_browser_status()
+    }
+
+    fn browser_import_sources(&self) -> QString {
+        QString::from(serde_json::to_string(&crate::importer::detect()).unwrap_or_else(|_| "[]".into()).as_str())
+    }
+
+    fn browser_import(&self, id: &QString) -> i32 {
+        let Some(entries) = crate::importer::read(&id.to_string()) else { return -1 };
+        let rows: Vec<(String, String, String)> = entries.into_iter().map(|e| (e.title, e.url, e.folder)).collect();
+        let added = library_store().map(|l| l.import_entries(&rows) as i32).unwrap_or(-1);
+        if added > 0 {
+            Flow::global().poke();
+        }
+        added
+    }
+
+    fn ada_layout(&self) -> QString {
+        QString::from(ada_layout_json().as_str())
+    }
+
+    fn about_info(&self) -> QString {
+        let os = fs::read_to_string("/etc/os-release")
+            .ok()
+            .and_then(|t| {
+                t.lines()
+                    .find_map(|l| l.strip_prefix("PRETTY_NAME=").map(|v| v.trim_matches('"').to_owned()))
+            })
+            .unwrap_or_else(|| "Linux".into());
+        let info = serde_json::json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "os": os,
+            "chromium": chromium_version(),
+            "ytdlp": downloads::which("yt-dlp").is_some(),
+            "ffmpeg": downloads::which("ffmpeg").is_some(),
+            "downloadDir": downloads::download_dir().to_string_lossy(),
+            "configDir": config_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+        });
+        QString::from(info.to_string().as_str())
+    }
+
+    fn share_save_markdown(&self, title: &QString, text: &QString) -> QString {
+        let path = PathBuf::from(pdf_output_path(&title.to_string())).with_extension("md");
+        if fs::write(&path, text.to_string()).is_ok() {
+            QString::from(path.to_string_lossy().as_ref())
+        } else {
+            QString::from("")
+        }
+    }
+
+    fn favicon_for(&self, url: &QString) -> QString {
+        QString::from(favicon::favicon_for(&url.to_string()).as_str())
+    }
+
+    fn favicon_generation(&self) -> i32 {
+        favicon::generation() as i32
+    }
+
+    fn favicon_busy(&self) -> bool {
+        favicon::busy()
+    }
+
+    fn dl_add(&self, url: &QString, name: &QString, referer: &QString, user_agent: &QString) -> QString {
+        let cookies = ffi::cookie_header_cpp(url).to_string();
+        let id = Downloads::global().add_http(
+            &url.to_string(),
+            &name.to_string(),
+            &referer.to_string(),
+            &cookies,
+            &user_agent.to_string(),
+        );
+        QString::from(id.as_str())
+    }
+
+    fn dl_add_media(&self, page_url: &QString, format: &QString, title: &QString, user_agent: &QString) -> QString {
+        let cookies = ffi::cookie_header_cpp(page_url).to_string();
+        let id = Downloads::global().add_media(
+            &page_url.to_string(),
+            &format.to_string(),
+            &title.to_string(),
+            &cookies,
+            &user_agent.to_string(),
+        );
+        QString::from(id.as_str())
+    }
+
+    fn dl_list(&self) -> QString {
+        QString::from(Downloads::global().list_json().as_str())
+    }
+
+    fn dl_active_count(&self) -> i32 {
+        Downloads::global().active_count() as i32
+    }
+
+    fn dl_pause(&self, id: &QString) {
+        Downloads::global().pause(&id.to_string());
+    }
+
+    fn dl_resume(&self, id: &QString) {
+        Downloads::global().resume(&id.to_string());
+    }
+
+    fn dl_cancel(&self, id: &QString) {
+        Downloads::global().cancel(&id.to_string());
+    }
+
+    fn dl_remove(&self, id: &QString, delete_file: bool) {
+        Downloads::global().remove(&id.to_string(), delete_file);
+    }
+
+    fn dl_pause_all(&self) {
+        Downloads::global().pause_all();
+    }
+
+    fn dl_resume_all(&self) {
+        Downloads::global().resume_all();
+    }
+
+    fn dl_clear_finished(&self) {
+        Downloads::global().clear_finished();
+    }
+
+    fn dl_open(&self, id: &QString) -> bool {
+        Downloads::global()
+            .path_of(&id.to_string())
+            .is_some_and(|p| Command::new("xdg-open").arg(p).spawn().is_ok())
+    }
+
+    fn dl_open_folder(&self, id: &QString) -> bool {
+        let path = Downloads::global().path_of(&id.to_string());
+        let target = path.as_deref().map(PathBuf::from);
+        // Dosya yöneticisinde dosyayı seçili göster (Dolphin / Nautilus D-Bus arayüzü).
+        if let Some(file) = target.as_ref().filter(|p| p.exists()) {
+            if let Ok(uri) = Url::from_file_path(file) {
+                let shown = Command::new("dbus-send")
+                    .args([
+                        "--session", "--dest=org.freedesktop.FileManager1", "--type=method_call",
+                        "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItems",
+                        &format!("array:string:{uri}"), "string:",
+                    ])
+                    .status()
+                    .is_ok_and(|s| s.success());
+                if shown {
+                    return true;
+                }
+            }
+        }
+        let dir = target
+            .and_then(|p| p.parent().map(PathBuf::from))
+            .unwrap_or_else(downloads::download_dir);
+        Command::new("xdg-open").arg(dir).spawn().is_ok()
+    }
+
+    fn dl_record_browser(&self, url: &QString, path: &QString, size: i64) {
+        Downloads::global().record_browser(&url.to_string(), &path.to_string(), size.max(0) as u64);
+    }
+
+    fn dl_set_connections(&self, n: i32) {
+        Downloads::global().set_connections(n.max(1) as u32);
+    }
+
+    fn ytdlp_available(&self) -> bool {
+        downloads::which("yt-dlp").is_some()
+    }
+
+    fn media_for(&self, url: &QString) -> QString {
+        let list = media::for_page(&url.to_string());
+        QString::from(serde_json::to_string(&list).unwrap_or_else(|_| "[]".into()).as_str())
+    }
+
+    fn media_forget(&self, url: &QString) {
+        media::forget(&url.to_string());
+    }
+
+    fn flow_state(&self) -> QString {
+        QString::from(Flow::global().state_json().as_str())
+    }
+
+    fn flow_generation(&self) -> i32 {
+        Flow::global().generation() as i32
+    }
+
+    fn flow_take_unread(&self) -> i32 {
+        Flow::global().take_unread() as i32
+    }
+
+    fn flow_set_enabled(&self, enabled: bool) -> bool {
+        Flow::global().set_enabled(enabled)
+    }
+
+    fn flow_set_name(&self, name: &QString) {
+        Flow::global().set_name(&name.to_string());
+    }
+
+    fn flow_pair_begin(&self) -> bool {
+        Flow::global().pair_begin()
+    }
+
+    fn flow_set_server(&self, server: &QString) -> bool {
+        Flow::global().set_server(&server.to_string())
+    }
+
+    fn flow_library_generation(&self) -> i32 {
+        Flow::global().library_generation() as i32
+    }
+
+    fn flow_pair_with(&self, code: &QString) -> bool {
+        Flow::global().pair_with(&code.to_string())
+    }
+
+    fn flow_remove_device(&self, id: &QString) {
+        Flow::global().remove_device(&id.to_string());
+    }
+
+    fn flow_items(&self) -> QString {
+        QString::from(Flow::global().items_json().as_str())
+    }
+
+    fn flow_send(&self, target: &QString, kind: &QString, title: &QString, url: &QString, text: &QString) -> bool {
+        Flow::global().send(
+            &target.to_string(),
+            &kind.to_string(),
+            &title.to_string(),
+            &url.to_string(),
+            &text.to_string(),
+        )
+    }
+
+    fn flow_delete_item(&self, id: &QString) {
+        Flow::global().delete_item(&id.to_string());
+    }
+
+    fn flow_clear(&self) {
+        Flow::global().clear_items();
+    }
+
+    fn flow_remote_tabs(&self) -> QString {
+        QString::from(Flow::global().remote_tabs_json().as_str())
+    }
+
+    fn flow_refresh_tabs(&self) {
+        Flow::global().refresh_tabs();
+    }
+
+    fn flow_set_local_tabs(&self, json: &QString) {
+        if let Ok(tabs) = serde_json::from_str::<Vec<TabRef>>(&json.to_string()) {
+            Flow::global().set_local_tabs(tabs);
+        }
     }
 }
 
@@ -823,6 +1452,22 @@ mod tests {
             "https://www.google.com/search?q=%C3%A7al%C4%B1%C5%9Fma+alan%C4%B1"
         );
         assert!(destination("javascript:alert(1)").starts_with("https://www.google.com/search?q="));
+    }
+
+    #[test]
+    fn routes_external_schemes_and_local_files() {
+        assert!(external_scheme_allowed("mailto:a@b.c"));
+        assert!(external_scheme_allowed("vscode://auth/callback?code=1"));
+        assert!(!external_scheme_allowed("javascript:alert(1)"));
+        assert!(!external_scheme_allowed("file:///etc/passwd"));
+        assert!(!external_scheme_allowed("https://x.org"));
+        assert_eq!(destination("/"), "file:///");
+        let json = resolve_request(ipc::Request {
+            urls: vec!["mailto:a@b.c".into(), "lifeos.com.tr".into()],
+            ..ipc::Request::default()
+        });
+        assert!(json.contains("external:mailto:a@b.c"));
+        assert!(json.contains("https://lifeos.com.tr"));
     }
 
     #[test]

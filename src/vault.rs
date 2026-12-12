@@ -241,10 +241,13 @@ impl VaultStore {
         let Some(origin) = origin_of(raw_url) else {
             return Vec::new();
         };
+        let file = self.read_file();
+        if !file.entries.iter().any(|entry| entry.origin == origin) {
+            return Vec::new();
+        }
         let Ok(key) = self.load_or_create_key() else {
             return Vec::new();
         };
-        let file = self.read_file();
         let mut result = Vec::new();
         for e in file.entries {
             if e.origin != origin {

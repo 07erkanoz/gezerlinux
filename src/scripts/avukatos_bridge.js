@@ -7,6 +7,11 @@
     ]);
     if (!ALLOWED.has(window.location.origin)) return;
 
+    const origin = window.location.origin;
+    const documentId = crypto.randomUUID();
+    const emit = console.info.bind(console);
+    const send = (prefix, message) => emit(prefix + JSON.stringify({ ...message, documentId }));
+
     // 1) AvukatOS UYAP Bağlantısı yerleşik köprüsü (avukatos-uyap-v1)
     if (!window.__gezerUyapKoprusu) {
         window.__gezerUyapKoprusu = true;
@@ -14,19 +19,26 @@
         const ISLEMLER = new Set(["ping", "start", "poll", "finish", "cancel", "focus"]);
 
         const isaretle = () => {
-            try {
-                document.documentElement.dataset.avukatosUyap = "0.3.0";
-            } catch (_) {}
+            document.documentElement.dataset.avukatosUyap = "0.4.0";
         };
-        if (document.documentElement) isaretle();
-        else document.addEventListener("readystatechange", isaretle, { once: true });
+        if (document.documentElement) {
+            isaretle();
+        } else {
+            const observer = new MutationObserver(() => {
+                if (!document.documentElement) return;
+                observer.disconnect();
+                isaretle();
+            });
+            observer.observe(document, { childList: true });
+        }
 
         // Gezer QML tarafından cevap döndürmek için çağrılır
-        window.__gezerUyapCevap = (id, result) => {
+        window.__gezerUyapCevap = (alici, id, result) => {
+            if (alici !== documentId) return;
             try {
                 window.postMessage(
                     { channel: KANAL, direction: "response", id, result },
-                    window.location.origin
+                    origin
                 );
             } catch (_) {}
         };
@@ -35,7 +47,7 @@
             const m = olay.data;
             if (
                 olay.source !== window ||
-                olay.origin !== window.location.origin ||
+                olay.origin !== origin ||
                 !m ||
                 m.channel !== KANAL ||
                 m.direction !== "request" ||
@@ -45,15 +57,12 @@
             ) {
                 return;
             }
-            console.debug(
-                "__GEZER_UYAP__:" +
-                    JSON.stringify({
-                        id: m.id,
-                        action: m.action,
-                        flow: m.flow === undefined ? null : m.flow,
-                        flowId: m.flowId === undefined ? null : m.flowId,
-                    })
-            );
+            send("__GEZER_UYAP__:", {
+                id: m.id,
+                action: m.action,
+                flow: m.flow,
+                flowId: m.flowId,
+            });
         });
     }
 
@@ -62,20 +71,23 @@
         const YETENEKLER = Object.freeze([
             "hatirlat",
             "takvim",
-            "bildirim",
             "imzaKodu",
             "oturumSuresi",
             "yanBolme",
         ]);
 
+        const ISLEMLER = new Set([
+            "hatirlat", "hatirlatmaSil", "takvimeEkle", "imzaKodu",
+            "imzaBitti", "oturumSuresi", "yanBolmedeAc",
+        ]);
         const bridge = Object.freeze({
             surum: "0.4.0",
             platform: "linux",
             yetenekler: YETENEKLER,
             gonder: (mesaj) => {
                 try {
-                    if (!mesaj || typeof mesaj !== "object") return;
-                    console.debug("__GEZER_AVUKATOS__:" + JSON.stringify(mesaj));
+                    if (!mesaj || !ISLEMLER.has(mesaj.t)) return;
+                    send("__GEZER_AVUKATOS__:", mesaj);
                 } catch (_) {}
             },
         });

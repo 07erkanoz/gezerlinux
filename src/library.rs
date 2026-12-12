@@ -5,6 +5,7 @@ use std::{
     io::Write,
     os::unix::fs::OpenOptionsExt,
     path::PathBuf,
+    sync::{Mutex, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
 };
 use url::Url;
@@ -166,11 +167,23 @@ pub struct SyncBundle {
 
 pub struct LibraryStore {
     dir: PathBuf,
+    history: OnceLock<Mutex<History>>,
+    bookmarks: Mutex<Option<Vec<Bookmark>>>,
+}
+
+#[derive(Default)]
+struct History {
+    entries: Vec<HistoryEntry>,
+    dirty: bool,
 }
 
 impl LibraryStore {
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir }
+        Self {
+            dir,
+            history: OnceLock::new(),
+            bookmarks: Mutex::new(None),
+        }
     }
 
     fn bookmarks_path(&self) -> PathBuf {
@@ -187,11 +200,24 @@ impl LibraryStore {
 
     // ── Yer imleri ──────────────────────────────────────────────────────────
 
+    /// Yer imleri bellekte tutulur: sekme değişiminde ve her tuşta diskten okunmaz.
     fn read_bookmarks_raw(&self) -> Vec<Bookmark> {
-        fs::read(self.bookmarks_path())
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Vec<Bookmark>>(&b).ok())
-            .unwrap_or_default()
+        let mut cache = self.bookmarks.lock().unwrap();
+        if cache.is_none() {
+            *cache = Some(
+                fs::read(self.bookmarks_path())
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<Vec<Bookmark>>(&b).ok())
+                    .unwrap_or_default(),
+            );
+        }
+        cache.clone().unwrap_or_default()
+    }
+
+    fn write_bookmarks(&self, list: &[Bookmark]) -> std::io::Result<()> {
+        let result = atomic_write(&self.bookmarks_path(), &list);
+        *self.bookmarks.lock().unwrap() = Some(list.to_vec());
+        result
     }
 
     pub fn list_bookmarks(&self) -> Vec<Bookmark> {
@@ -206,9 +232,14 @@ impl LibraryStore {
 
     pub fn is_bookmarked(&self, url: &str) -> bool {
         let url = url.trim();
-        self.read_bookmarks_raw()
-            .iter()
-            .any(|b| !b.deleted && b.url == url)
+        let cache = self.bookmarks.lock().unwrap();
+        match cache.as_ref() {
+            Some(list) => list.iter().any(|b| !b.deleted && b.url == url),
+            None => {
+                drop(cache);
+                self.read_bookmarks_raw().iter().any(|b| !b.deleted && b.url == url)
+            }
+        }
     }
 
     pub fn toggle_bookmark(&self, title: &str, url: &str, folder: &str) -> bool {
@@ -225,7 +256,7 @@ impl LibraryStore {
             }
             existing.updated_at = now;
             let active = !existing.deleted;
-            let _ = atomic_write(&self.bookmarks_path(), &list);
+            let _ = self.write_bookmarks(&list);
             return active;
         }
         let clean_title = if title.trim().is_empty() {
@@ -241,7 +272,7 @@ impl LibraryStore {
             updated_at: now,
             deleted: false,
         });
-        let _ = atomic_write(&self.bookmarks_path(), &list);
+        let _ = self.write_bookmarks(&list);
         true
     }
 
@@ -258,9 +289,44 @@ impl LibraryStore {
             }
         }
         if changed {
-            let _ = atomic_write(&self.bookmarks_path(), &list);
+            let _ = self.write_bookmarks(&list);
         }
         changed
+    }
+
+    /// Başka bir tarayıcıdan okunan yer imlerini ekler (aynı adres varsa atlar).
+    pub fn import_entries(&self, entries: &[(String, String, String)]) -> usize {
+        let mut list = self.read_bookmarks_raw();
+        let mut existing: std::collections::HashSet<String> =
+            list.iter().filter(|b| !b.deleted).map(|b| b.url.clone()).collect();
+        let now = now_epoch();
+        let mut added = 0usize;
+        for (title, url, folder) in entries {
+            if !is_web(url) || !existing.insert(url.clone()) {
+                continue;
+            }
+            // Daha önce silinmiş aynı adres varsa onu canlandır; yoksa yenisini ekle.
+            if let Some(old) = list.iter_mut().find(|b| b.deleted && &b.url == url) {
+                old.deleted = false;
+                old.title = title.clone();
+                old.folder = folder.clone();
+                old.updated_at = now;
+            } else {
+                list.push(Bookmark {
+                    id: gen_id("bm", url),
+                    title: title.clone(),
+                    url: url.clone(),
+                    folder: folder.clone(),
+                    updated_at: now,
+                    deleted: false,
+                });
+            }
+            added += 1;
+        }
+        if added > 0 {
+            let _ = self.write_bookmarks(&list);
+        }
+        added
     }
 
     /// Chrome / Opera / Firefox Netscape bookmarks.html içe aktarma.
@@ -319,27 +385,40 @@ impl LibraryStore {
             }
         }
         if added > 0 {
-            let _ = atomic_write(&self.bookmarks_path(), &list);
+            let _ = self.write_bookmarks(&list);
         }
         added
     }
 
     // ── Geçmiş ──────────────────────────────────────────────────────────────
 
+    fn history(&self) -> &Mutex<History> {
+        self.history.get_or_init(|| {
+            let mut entries: Vec<HistoryEntry> = fs::read(self.history_path())
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or_default();
+            entries.sort_by(|a, b| b.visited_at.cmp(&a.visited_at));
+            Mutex::new(History {
+                entries,
+                ..History::default()
+            })
+        })
+    }
+
     pub fn list_history(&self, query: &str, limit: usize) -> Vec<HistoryEntry> {
         let q = query.trim().to_lowercase();
-        let mut list = fs::read(self.history_path())
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Vec<HistoryEntry>>(&b).ok())
-            .unwrap_or_default();
-        list.sort_by(|a, b| b.visited_at.cmp(&a.visited_at));
-        list.into_iter()
+        let history = self.history().lock().unwrap();
+        history
+            .entries
+            .iter()
             .filter(|h| {
                 q.is_empty()
                     || h.title.to_lowercase().contains(&q)
                     || h.url.to_lowercase().contains(&q)
             })
             .take(limit)
+            .cloned()
             .collect()
     }
 
@@ -348,36 +427,50 @@ impl LibraryStore {
         if !is_web(url) {
             return;
         }
-        let mut list = fs::read(self.history_path())
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Vec<HistoryEntry>>(&b).ok())
-            .unwrap_or_default();
-        let now = now_epoch();
         let clean_title = if title.trim().is_empty() {
-            url.to_owned()
+            url
         } else {
-            title.trim().to_owned()
+            title.trim()
         };
-        if let Some(entry) = list.iter_mut().find(|h| h.url == url) {
-            entry.title = clean_title;
-            entry.visited_at = now;
-            entry.visit_count = entry.visit_count.saturating_add(1);
-        } else {
-            list.push(HistoryEntry {
+        let mut history = self.history().lock().unwrap();
+        let visit_count = history
+            .entries
+            .iter()
+            .position(|h| h.url == url)
+            .map(|index| history.entries.remove(index).visit_count.saturating_add(1))
+            .unwrap_or(1);
+        history.entries.insert(
+            0,
+            HistoryEntry {
                 url: url.to_owned(),
-                title: clean_title,
-                visited_at: now,
-                visit_count: 1,
-            });
+                title: clean_title.to_owned(),
+                visited_at: now_epoch(),
+                visit_count,
+            },
+        );
+        history.entries.truncate(2000);
+        history.dirty = true;
+    }
+
+    pub fn flush_history(&self) -> bool {
+        let Some(history) = self.history.get() else {
+            return true;
+        };
+        let mut history = history.lock().unwrap();
+        if history.dirty && atomic_write(&self.history_path(), &history.entries).is_err() {
+            return false;
         }
-        list.sort_by(|a, b| b.visited_at.cmp(&a.visited_at));
-        list.truncate(2000);
-        let _ = atomic_write(&self.history_path(), &list);
+        history.dirty = false;
+        true
     }
 
     pub fn clear_history(&self) -> bool {
-        let empty: Vec<HistoryEntry> = Vec::new();
-        atomic_write(&self.history_path(), &empty).is_ok()
+        let mut history = self.history().lock().unwrap();
+        if atomic_write(&self.history_path(), &Vec::<HistoryEntry>::new()).is_err() {
+            return false;
+        }
+        *history = History::default();
+        true
     }
 
     // ── Alıntılar & Sayfa Notları ───────────────────────────────────────────
@@ -525,14 +618,15 @@ impl LibraryStore {
                 continue;
             }
             match bm_map.get(&rb.url) {
-                Some(local) if local.updated_at >= rb.updated_at => {}
+                // Yeni olan kazanır; aynı saniyedeyse silme kazanır (cihazlar aynı sonuca varsın).
+                Some(local) if (local.updated_at, local.deleted) >= (rb.updated_at, rb.deleted) => {}
                 _ => {
                     bm_map.insert(rb.url.clone(), rb);
                 }
             }
         }
         let merged_bm: Vec<Bookmark> = bm_map.into_values().collect();
-        let _ = atomic_write(&self.bookmarks_path(), &merged_bm);
+        let _ = self.write_bookmarks(&merged_bm);
 
         // Alıntılar & notlar birleştirme (id bazlı LWW)
         let mut note_map: HashMap<String, QuoteNote> = self
@@ -545,7 +639,7 @@ impl LibraryStore {
                 continue;
             }
             match note_map.get(&rn.id) {
-                Some(local) if local.updated_at >= rn.updated_at => {}
+                Some(local) if (local.updated_at, local.deleted) >= (rn.updated_at, rn.deleted) => {}
                 _ => {
                     note_map.insert(rn.id.clone(), rn);
                 }
@@ -561,7 +655,8 @@ mod tests {
     use super::*;
 
     fn temp_lib(name: &str) -> LibraryStore {
-        let dir = std::env::temp_dir().join(format!("gezer-lib-test-{}-{}", name, std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("gezer-lib-test-{}-{}", name, std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         LibraryStore::new(dir)
     }
@@ -573,6 +668,16 @@ mod tests {
         assert!(lib.is_bookmarked("https://avukatos.com.tr/"));
         lib.record_visit("https://avukat.uyap.gov.tr/", "UYAP Avukat Portal");
         assert_eq!(lib.suggest("avukat", 5).len(), 2);
+        assert!(lib.flush_history());
+        let reloaded = LibraryStore::new(lib.dir.clone());
+        assert_eq!(reloaded.list_history("avukat", 5).len(), 1);
+        assert!(lib.clear_history());
+        assert!(lib.flush_history());
+        assert!(
+            LibraryStore::new(lib.dir.clone())
+                .list_history("", 5)
+                .is_empty()
+        );
 
         assert!(lib.add_note(
             "https://avukat.uyap.gov.tr/dava",

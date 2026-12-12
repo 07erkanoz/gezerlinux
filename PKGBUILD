@@ -1,11 +1,13 @@
 pkgname=gezer
-pkgver=0.4.0
+pkgver=0.5.0
 pkgrel=1
 pkgdesc='Gezer masaüstü tarayıcısı (LifeOS Linux sürümü)'
 arch=(x86_64)
 url='https://github.com/07erkanoz/gezerlinux'
 license=(LicenseRef-Gezer)
-depends=(qt6-base qt6-declarative qt6-svg qt6-webengine)
+depends=(qt6-base qt6-declarative qt6-svg qt6-webengine xdg-utils libnotify)
+optdepends=('yt-dlp: akış sitelerinden (YouTube vb.) video ve ses indirme'
+            'ffmpeg: indirilen videoyu birleştirme ve MP3 dönüştürme')
 makedepends=(rust gcc)
 # Rust's LLD cannot consume GCC LTO objects from the generated C++ bridge.
 options=(!debug !lto)

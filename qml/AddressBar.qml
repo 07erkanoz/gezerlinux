@@ -14,6 +14,10 @@ RowLayout {
     property int extensionCount: 0
     property bool bookmarked: false
     property var suggestions: []
+    property int mediaCount: 0
+    property int flowUnread: 0
+    property var hostWindow: null
+    readonly property bool editing: addressField.activeFocus || suggestPopup.visible
 
     signal backRequested()
     signal forwardRequested()
@@ -29,12 +33,20 @@ RowLayout {
     signal siteControlsRequested()
     signal readerModeRequested()
     signal extensionsRequested()
+    signal bookmarksListRequested()
+    signal flowRequested()
+    signal mediaRequested()
 
     spacing: 4
 
     function focusAddress() {
         addressField.forceActiveFocus()
         addressField.selectAll()
+    }
+
+    function cancelEdit() {
+        suggestPopup.close()
+        addressField.focus = false
     }
 
     readonly property bool isHttps: !!(activePage && activePage.address && activePage.address.startsWith("https://"))
@@ -64,16 +76,16 @@ RowLayout {
         onClicked: bar.reloadRequested()
     }
 
-    // Opera / Chrome tarzı hap (pill) adres kutusu
+    // Adres kutusu
     Rectangle {
         id: omnibox
         Layout.fillWidth: true
         Layout.preferredHeight: 34
         Layout.leftMargin: 4
         Layout.rightMargin: 4
-        radius: 17
+        radius: 10
         color: addressField.activeFocus ? bar.ink.inputFocusBg : bar.ink.inputBg
-        border.width: addressField.activeFocus ? 1.5 : 1
+        border.width: 1
         border.color: addressField.activeFocus ? bar.ink.accent : bar.ink.hairline
         clip: true
 
@@ -169,6 +181,21 @@ RowLayout {
                 ToolTip.visible: hovered
                 ToolTip.text: "Yakınlaştırmayı sıfırla (Ctrl+0)"
                 onClicked: bar.zoomResetRequested()
+            }
+
+            // Sayfada yakalanan video / ses (IDM tarzı)
+            ControlButton {
+                visible: bar.mediaCount > 0
+                ink: bar.ink
+                iconName: "video"
+                iconSize: 15
+                iconColor: bar.ink.accent
+                badge: bar.mediaCount > 1 ? String(Math.min(bar.mediaCount, 99)) : ""
+                hint: "Bu sayfadaki video ve sesi indir"
+                implicitWidth: 26
+                implicitHeight: 26
+                radius: 13
+                onClicked: bar.mediaRequested()
             }
 
             // Okuma modu vektör ikonu
@@ -274,6 +301,22 @@ RowLayout {
     }
 
     // Sağ araç çubuğu: tamamı keskin tek renkli vektör SVG ikonlar
+    ControlButton {
+        ink: bar.ink
+        iconName: "bookmarks"
+        hint: "Yer imleri (Ctrl+Shift+O)"
+        onClicked: bar.bookmarksListRequested()
+    }
+
+    ControlButton {
+        ink: bar.ink
+        iconName: "flow"
+        badge: bar.flowUnread > 0 ? String(Math.min(bar.flowUnread, 99)) : ""
+        chosen: bar.flowUnread > 0
+        hint: bar.flowUnread > 0 ? ("Gezer Akış — " + bar.flowUnread + " yeni") : "Gezer Akış: telefon ve diğer cihazlar (Ctrl+Shift+S)"
+        onClicked: bar.flowRequested()
+    }
+
     ControlButton {
         ink: bar.ink
         iconName: "key"

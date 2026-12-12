@@ -9,7 +9,6 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
-use url::Url;
 
 static ENGINE: OnceLock<AdblockEngine> = OnceLock::new();
 
@@ -186,31 +185,16 @@ impl AdblockEngine {
         self.hashes.read().map(|h| h.len()).unwrap_or(0)
     }
 
-    pub fn should_block(&self, req_url: &str, first_party_url: &str) -> bool {
-        if !self.is_enabled() {
+    fn should_block_host(&self, req_host: &str, fp_host: &str) -> bool {
+        if !self.is_enabled() || req_host.is_empty() {
             return false;
         }
-        let Ok(req) = Url::parse(req_url) else {
+        let first_party = registrable_root(fp_host);
+        if !first_party.is_empty()
+            && (registrable_root(req_host).eq_ignore_ascii_case(first_party)
+                || self.allowlist.read().is_ok_and(|set| set.contains(first_party)))
+        {
             return false;
-        };
-        if !matches!(req.scheme(), "http" | "https") {
-            return false;
-        }
-        let Some(req_host) = req.host_str() else {
-            return false;
-        };
-
-        if let Ok(fp) = Url::parse(first_party_url) {
-            if let Some(fp_host) = fp.host_str() {
-                // Sayfanın kendi sitesine ait istekler asla engellenmez
-                if registrable_root(req_host).eq_ignore_ascii_case(registrable_root(fp_host)) {
-                    return false;
-                }
-                // Site kullanıcı tarafından beyaz listeye alındıysa engelleme
-                if self.is_site_allowed(fp_host) {
-                    return false;
-                }
-            }
         }
 
         let Ok(hashes) = self.hashes.read() else {
@@ -251,16 +235,16 @@ pub extern "C" fn gezer_adblock_should_block(
         return false;
     }
     let req_bytes = unsafe { std::slice::from_raw_parts(req_ptr, req_len) };
-    let Ok(req_url) = std::str::from_utf8(req_bytes) else {
+    let Ok(req_host) = std::str::from_utf8(req_bytes) else {
         return false;
     };
-    let fp_url = if !fp_ptr.is_null() && fp_len > 0 {
+    let fp_host = if !fp_ptr.is_null() && fp_len > 0 {
         let fp_bytes = unsafe { std::slice::from_raw_parts(fp_ptr, fp_len) };
         std::str::from_utf8(fp_bytes).unwrap_or("")
     } else {
         ""
     };
-    AdblockEngine::global().should_block(req_url, fp_url)
+    AdblockEngine::global().should_block_host(req_host, fp_host)
 }
 
 #[cfg(test)]
@@ -278,14 +262,14 @@ mod tests {
             blocked_count: AtomicU64::new(0),
             allowlist_path: None,
         };
-        assert!(engine.should_block(
-            "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
-            "https://www.hurriyet.com.tr/"
+        assert!(engine.should_block_host(
+            "pagead2.googlesyndication.com",
+            "www.hurriyet.com.tr"
         ));
         // Aynı site içi istek engellenmez
-        assert!(!engine.should_block(
-            "https://cdn.avukatos.com.tr/app.js",
-            "https://avukatos.com.tr/"
+        assert!(!engine.should_block_host(
+            "cdn.avukatos.com.tr",
+            "avukatos.com.tr"
         ));
     }
 }

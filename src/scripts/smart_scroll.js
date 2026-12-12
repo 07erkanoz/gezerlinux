@@ -4,14 +4,17 @@
 
     const DEADZONE = 10;
     const DRAG_THRESHOLD = 12;
-    const MAX_SPEED = 42;
+    // Hız saniye başına piksel: ekranın yenileme hızından bağımsız (60/144 Hz aynı hissettirir).
+    const MAX_SPEED = 7000;
 
     let active = false;
     let originX = 0;
     let originY = 0;
     let curX = 0;
     let curY = 0;
-    let targetEl = null;
+    let chain = [];
+    let accX = 0;
+    let accY = 0;
     let canScrollX = false;
     let canScrollY = false;
     let dragged = false;
@@ -42,26 +45,57 @@
         return false;
     }
 
-    function findScrollable(el) {
-        let node = el;
-        while (node && node !== document.body && node !== document.documentElement) {
-            const style = window.getComputedStyle(node);
-            const oy = style.overflowY;
-            const ox = style.overflowX;
-            const yOk = (oy === "auto" || oy === "scroll") && node.scrollHeight > node.clientHeight + 2;
-            const xOk = (ox === "auto" || ox === "scroll") && node.scrollWidth > node.clientWidth + 2;
-            if (yOk || xOk) {
-                return { el: node, x: xOk, y: yOk };
-            }
-            node = node.parentElement;
+    const root = () => document.scrollingElement || document.documentElement;
+
+    function overflows(node, axis) {
+        const style = window.getComputedStyle(node);
+        const o = axis === "y" ? style.overflowY : style.overflowX;
+        if (!(o === "auto" || o === "scroll" || o === "overlay")) return false;
+        return axis === "y" ? node.scrollHeight > node.clientHeight + 1 : node.scrollWidth > node.clientWidth + 1;
+    }
+
+    // Tıklanan yerden köke kadar kaydırılabilir kutuların zinciri (Shadow DOM dahil), en sonda sayfanın kendisi.
+    function scrollChain(start) {
+        const chain = [];
+        let node = start;
+        while (node && node !== document.documentElement && node !== document.body) {
+            if (node.nodeType === 1 && (overflows(node, "y") || overflows(node, "x"))) chain.push(node);
+            node = node.parentElement || (node.getRootNode && node.getRootNode().host) || null;
         }
-        const root = document.scrollingElement || document.documentElement;
-        const yOk = root.scrollHeight > window.innerHeight + 2;
-        const xOk = root.scrollWidth > window.innerWidth + 2;
-        if (yOk || xOk) {
-            return { el: root, x: xOk, y: yOk };
+        const r = root();
+        if (r.scrollHeight > window.innerHeight + 1 || r.scrollWidth > window.innerWidth + 1) chain.push(r);
+        return chain;
+    }
+
+    function canMove(el, axis, dir) {
+        const r = root();
+        if (el === r) {
+            const max = axis === "y" ? r.scrollHeight - window.innerHeight : r.scrollWidth - window.innerWidth;
+            const pos = axis === "y" ? window.scrollY : window.scrollX;
+            return dir < 0 ? pos > 0 : pos < max - 1;
         }
-        return null;
+        if (!overflows(el, axis)) return false;
+        const pos = axis === "y" ? el.scrollTop : el.scrollLeft;
+        const max = axis === "y" ? el.scrollHeight - el.clientHeight : el.scrollWidth - el.clientWidth;
+        return dir < 0 ? pos > 0 : pos < max - 1;
+    }
+
+    // Tekerlek gibi: kutu o yönde gidemiyorsa bir üsttekine geçer. Kaydırdığı piksel sayısını döndürür.
+    function scrollAxis(axis, amount) {
+        if (!amount) return 0;
+        const dir = amount < 0 ? -1 : 1;
+        for (const el of chain) {
+            if (!canMove(el, axis, dir)) continue;
+            const r = root();
+            const before = el === r ? (axis === "y" ? window.scrollY : window.scrollX) : (axis === "y" ? el.scrollTop : el.scrollLeft);
+            // "instant": sitenin scroll-behavior: smooth ayarı her adımı animasyona çevirip kaydırmayı süründürmesin.
+            const opts = { left: axis === "x" ? amount : 0, top: axis === "y" ? amount : 0, behavior: "instant" };
+            if (el === r) window.scrollBy(opts);
+            else el.scrollBy(opts);
+            const after = el === r ? (axis === "y" ? window.scrollY : window.scrollX) : (axis === "y" ? el.scrollTop : el.scrollLeft);
+            if (after !== before) return after - before;
+        }
+        return 0;
     }
 
     function createIndicator(x, y, xOk, yOk) {
@@ -87,16 +121,34 @@
             transition: "transform 80ms ease-out",
         });
 
-        const stroke = dark ? "#f2f2f3" : "#16191e";
-        const arrows = [
-            yOk ? `<path d="M16 5 L12.5 9.5 H19.5 Z" fill="${stroke}"/>` : "",
-            yOk ? `<path d="M16 27 L12.5 22.5 H19.5 Z" fill="${stroke}"/>` : "",
-            xOk ? `<path d="M5 16 L9.5 12.5 V19.5 Z" fill="${stroke}"/>` : "",
-            xOk ? `<path d="M27 16 L22.5 12.5 V19.5 Z" fill="${stroke}"/>` : "",
-            `<circle cx="16" cy="16" r="2.6" fill="#2f5be8"/>`,
-        ].join("");
+        const ns = "http://www.w3.org/2000/svg";
+        const svg = document.createElementNS(ns, "svg");
+        svg.setAttribute("width", "32");
+        svg.setAttribute("height", "32");
+        svg.setAttribute("viewBox", "0 0 32 32");
 
-        host.innerHTML = `<svg width="32" height="32" viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg">${arrows}</svg>`;
+        function arrow(path) {
+            const element = document.createElementNS(ns, "path");
+            element.setAttribute("d", path);
+            element.setAttribute("fill", dark ? "#f2f2f3" : "#16191e");
+            svg.appendChild(element);
+        }
+
+        if (yOk) {
+            arrow("M16 5 L12.5 9.5 H19.5 Z");
+            arrow("M16 27 L12.5 22.5 H19.5 Z");
+        }
+        if (xOk) {
+            arrow("M5 16 L9.5 12.5 V19.5 Z");
+            arrow("M27 16 L22.5 12.5 V19.5 Z");
+        }
+        const center = document.createElementNS(ns, "circle");
+        center.setAttribute("cx", "16");
+        center.setAttribute("cy", "16");
+        center.setAttribute("r", "2.6");
+        center.setAttribute("fill", "#2f5be8");
+        svg.appendChild(center);
+        host.appendChild(svg);
         (document.body || document.documentElement).appendChild(host);
         return host;
     }
@@ -127,26 +179,32 @@
         const abs = Math.abs(delta);
         if (abs <= DEADZONE) return 0;
         const dist = abs - DEADZONE;
-        const speed = Math.min(MAX_SPEED, dist * 0.14 + (dist * dist) * 0.0014);
+        const speed = Math.min(MAX_SPEED, dist * 18 + dist * dist * 0.35);
         return delta < 0 ? -speed : speed;
     }
 
-    function tick() {
+    let lastFrame = 0;
+    function tick(now) {
+        rafId = 0;
         if (!active) return;
+        const dt = lastFrame ? Math.min(0.05, (now - lastFrame) / 1000) : 1 / 60;
+        lastFrame = now;
         const dx = canScrollX ? curX - originX : 0;
         const dy = canScrollY ? curY - originY : 0;
         const vx = speedFor(dx);
         const vy = speedFor(dy);
-        if (vx !== 0 || vy !== 0) {
-            if (targetEl === document.scrollingElement || targetEl === document.documentElement || targetEl === document.body) {
-                window.scrollBy(vx, vy);
-            } else if (targetEl) {
-                targetEl.scrollLeft += vx;
-                targetEl.scrollTop += vy;
-            }
-        }
+        // 1 px'ten küçük adımlar biriktirilir; yoksa yavaş hızda sayfa hiç kımıldamaz.
+        accX += vx * dt;
+        accY += vy * dt;
+        const stepX = Math.trunc(accX);
+        const stepY = Math.trunc(accY);
+        if (stepX) { scrollAxis("x", stepX); accX -= stepX; }
+        if (stepY) { scrollAxis("y", stepY); accY -= stepY; }
         updateCursor(dx, dy);
-        rafId = window.requestAnimationFrame(tick);
+        if (vx !== 0 || vy !== 0)
+            rafId = window.requestAnimationFrame(tick);
+        else
+            lastFrame = 0;
     }
 
     function stop() {
@@ -161,7 +219,7 @@
         }
         indicator = null;
         document.documentElement.style.cursor = prevCursor;
-        targetEl = null;
+        chain = [];
     }
 
     window.addEventListener("mousedown", (e) => {
@@ -174,8 +232,9 @@
         if (e.button !== 1) return;
         if (isInteractive(e.target)) return;
 
-        const found = findScrollable(e.target);
-        if (!found) return;
+        const start = (e.composedPath && e.composedPath()[0]) || e.target;
+        const found = scrollChain(start.nodeType === 1 ? start : start.parentElement);
+        if (!found.length) return;
 
         e.preventDefault();
         active = true;
@@ -184,13 +243,15 @@
         originY = e.clientY;
         curX = e.clientX;
         curY = e.clientY;
-        targetEl = found.el;
-        canScrollX = found.x;
-        canScrollY = found.y;
+        chain = found;
+        accX = 0;
+        accY = 0;
+        const r = root();
+        canScrollY = found.some((el) => el === r ? r.scrollHeight > window.innerHeight + 1 : overflows(el, "y"));
+        canScrollX = found.some((el) => el === r ? r.scrollWidth > window.innerWidth + 1 : overflows(el, "x"));
         prevCursor = document.documentElement.style.cursor || "";
         indicator = createIndicator(originX, originY, canScrollX, canScrollY);
         document.documentElement.style.cursor = "all-scroll";
-        rafId = window.requestAnimationFrame(tick);
     }, true);
 
     window.addEventListener("mousemove", (e) => {
@@ -200,6 +261,7 @@
         if (!dragged && Math.hypot(curX - originX, curY - originY) > DRAG_THRESHOLD) {
             dragged = true;
         }
+        if (!rafId) { lastFrame = 0; rafId = window.requestAnimationFrame(tick); }
     }, true);
 
     window.addEventListener("mouseup", (e) => {
@@ -223,4 +285,5 @@
         }
     }, true);
     window.addEventListener("blur", stop);
+    document.addEventListener("visibilitychange", () => { if (document.hidden) stop(); });
 })();
