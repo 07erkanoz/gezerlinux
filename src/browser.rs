@@ -30,6 +30,10 @@ mod ffi {
         #[qinvokable]
         fn logo(self: &Browser) -> QString;
         #[qinvokable]
+        fn wallpaper(self: &Browser) -> QString;
+        #[qinvokable]
+        fn smart_scroll_script(self: &Browser) -> QString;
+        #[qinvokable]
         fn initial_page(self: &Browser) -> QString;
         #[qinvokable]
         fn smoke_test(self: &Browser) -> bool;
@@ -50,6 +54,8 @@ struct Session {
     #[serde(rename = "panelOpen")]
     panel_open: Option<bool>,
     current: usize,
+    #[serde(rename = "pinnedCount")]
+    pinned_count: usize,
     urls: Vec<String>,
     split: Option<[usize; 2]>,
     workspaces: Vec<Workspace>,
@@ -102,6 +108,7 @@ impl Session {
                 url.clear();
             }
         }
+        self.pinned_count = self.pinned_count.min(self.urls.len());
         self.current = self.current.min(self.urls.len().saturating_sub(1));
         self.split = self.split.filter(|[left, right]| {
             left != right && *left < self.urls.len() && *right < self.urls.len()
@@ -117,14 +124,44 @@ impl Session {
     }
 }
 
-fn session_path() -> Option<PathBuf> {
+fn config_base() -> Option<PathBuf> {
     let base = env::var_os("XDG_CONFIG_HOME")
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
         .filter(|path| path.is_absolute());
-    let base =
-        base.or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
-    Some(base.join("gezer").join("session.json"))
+    base.or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+}
+
+fn session_path() -> Option<PathBuf> {
+    Some(config_base()?.join("gezer").join("session.json"))
+}
+
+fn detect_wallpaper() -> String {
+    let candidates = [
+        "/usr/share/wallpapers/LifeOS-Ortakoy/contents/images/3840x1867.jpg",
+        "/usr/share/wallpapers/Next/contents/images/3840x2160.png",
+    ];
+    for path in candidates {
+        if PathBuf::from(path).is_file() {
+            return format!("file://{path}");
+        }
+    }
+    if let Some(base) = config_base() {
+        let plasma = base.join("plasma-org.kde.plasma.desktop-appletsrc");
+        if let Ok(content) = fs::read_to_string(plasma) {
+            for line in content.lines() {
+                if let Some(rest) = line.strip_prefix("Image=") {
+                    let trimmed = rest.trim();
+                    let raw = trimmed.strip_prefix("file://").unwrap_or(trimmed);
+                    let p = PathBuf::from(raw);
+                    if p.is_file() {
+                        return format!("file://{raw}");
+                    }
+                }
+            }
+        }
+    }
+    String::new()
 }
 
 impl ffi::Browser {
@@ -178,6 +215,14 @@ impl ffi::Browser {
         QString::from(format!("data:image/svg+xml,{encoded}").as_str())
     }
 
+    fn wallpaper(&self) -> QString {
+        QString::from(detect_wallpaper().as_str())
+    }
+
+    fn smart_scroll_script(&self) -> QString {
+        QString::from(include_str!("scripts/smart_scroll.js"))
+    }
+
     fn initial_page(&self) -> QString {
         let page = env::args().skip(1).find(|arg| !arg.starts_with('-'));
         QString::from(
@@ -215,7 +260,7 @@ mod tests {
     fn cleans_restored_tabs_and_workspaces() {
         let session: Session = serde_json::from_str(
             r#"{
-            "current": 7, "urls": ["file:///tmp/notes", "https://example.com"], "split": [0, 3],
+            "current": 7, "pinnedCount": 9, "urls": ["file:///tmp/notes", "https://example.com"], "split": [0, 3],
             "workspaces": [{"name": "Dava", "left": "https://example.com", "right": "about:blank"}]
         }"#,
         )
@@ -223,6 +268,7 @@ mod tests {
         let session = session.clean();
         assert_eq!(session.urls, ["", "https://example.com"]);
         assert_eq!(session.current, 1);
+        assert_eq!(session.pinned_count, 2);
         assert_eq!(session.split, None);
         assert!(session.workspaces.is_empty());
     }

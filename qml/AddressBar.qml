@@ -1,0 +1,204 @@
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+import QtWebEngine
+
+RowLayout {
+    id: bar
+    required property var ink
+    required property var activePage
+    property bool splitActive: false
+    property int activeDownloadCount: 0
+    property real downloadProgress: 0
+
+    signal backRequested()
+    signal forwardRequested()
+    signal reloadRequested()
+    signal navigateRequested(string input)
+    signal splitToggled()
+    signal downloadsRequested()
+
+    spacing: 5
+
+    function focusAddress() {
+        addressField.forceActiveFocus()
+        addressField.selectAll()
+    }
+
+    readonly property bool isHttps: !!(activePage && activePage.address && activePage.address.startsWith("https://"))
+    readonly property bool isHttp: !!(activePage && activePage.address && activePage.address.startsWith("http://"))
+    readonly property bool isLoading: !!(activePage && activePage.loading)
+    readonly property int progress: activePage ? activePage.loadProgress : 0
+
+    ControlButton {
+        ink: bar.ink
+        text: "←"
+        hint: "Geri (Alt+Sol)"
+        enabled: !!(bar.activePage && bar.activePage.canGoBack)
+        onClicked: bar.backRequested()
+    }
+    ControlButton {
+        ink: bar.ink
+        text: "→"
+        hint: "İleri (Alt+Sağ)"
+        enabled: !!(bar.activePage && bar.activePage.canGoForward)
+        onClicked: bar.forwardRequested()
+    }
+    ControlButton {
+        ink: bar.ink
+        text: bar.isLoading ? "✕" : "↻"
+        hint: bar.isLoading ? "Durdur (Esc)" : "Yenile (Ctrl+R)"
+        enabled: !!(bar.activePage && !bar.activePage.home)
+        onClicked: bar.reloadRequested()
+    }
+
+    Rectangle {
+        id: omnibox
+        Layout.fillWidth: true
+        Layout.preferredHeight: 38
+        radius: 19
+        color: bar.ink.inputBg
+        border.width: addressField.activeFocus ? 1.5 : 1
+        border.color: addressField.activeFocus ? bar.ink.accent : bar.ink.border
+        clip: true
+
+        Behavior on border.color { ColorAnimation { duration: 120 } }
+
+        // İnce üst cam parlaklığı
+        Rectangle {
+            anchors { left: parent.left; right: parent.right; top: parent.top; leftMargin: 16; rightMargin: 16 }
+            height: 1
+            color: bar.ink.sheenTop
+            opacity: 0.7
+        }
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 12
+            anchors.rightMargin: 12
+            spacing: 8
+
+            // Güvenlik / HTTPS simgesi
+            Rectangle {
+                visible: bar.isHttps || bar.isHttp
+                Layout.preferredWidth: 22
+                Layout.preferredHeight: 22
+                radius: 11
+                color: bar.isHttps ? Qt.rgba(bar.ink.secure.r, bar.ink.secure.g, bar.ink.secure.b, 0.14) :
+                                     Qt.rgba(bar.ink.danger.r, bar.ink.danger.g, bar.ink.danger.b, 0.14)
+                Label {
+                    anchors.centerIn: parent
+                    text: bar.isHttps ? "🔒" : "⚠"
+                    font.pixelSize: 11
+                    color: bar.isHttps ? bar.ink.secure : bar.ink.danger
+                }
+                ToolTip.visible: secHover.hovered
+                ToolTip.text: bar.isHttps ? "Güvenli bağlantı (HTTPS)" : "Güvenli olmayan bağlantı (HTTP)"
+                HoverHandler { id: secHover }
+            }
+
+            Label {
+                visible: !bar.isHttps && !bar.isHttp
+                text: "⌕"
+                color: bar.ink.muted
+                font.pixelSize: 18
+            }
+
+            TextField {
+                id: addressField
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                text: bar.activePage ? bar.activePage.address : ""
+                color: bar.ink.text
+                selectionColor: bar.ink.accent
+                selectedTextColor: "#ffffff"
+                selectByMouse: true
+                placeholderText: "Ara veya web adresi yaz…"
+                placeholderTextColor: bar.ink.muted
+                font.pixelSize: 14
+                verticalAlignment: Text.AlignVCenter
+                leftPadding: 0
+                rightPadding: 4
+                background: null
+                onAccepted: {
+                    bar.navigateRequested(text)
+                    focus = false
+                }
+                onActiveFocusChanged: {
+                    if (activeFocus)
+                        selectAll()
+                }
+            }
+        }
+
+        // Sayfa yükleme ilerleme çizgisi (adres çubuğu alt kenarı)
+        Rectangle {
+            anchors.left: parent.left
+            anchors.bottom: parent.bottom
+            height: 2.5
+            radius: 1.5
+            color: bar.ink.accent
+            visible: bar.isLoading && bar.progress > 0 && bar.progress < 100
+            width: parent.width * (bar.progress / 100.0)
+            Behavior on width { NumberAnimation { duration: 140; easing.type: Easing.OutQuad } }
+        }
+    }
+
+    ControlButton {
+        ink: bar.ink
+        text: "◫"
+        hint: "Yan yana görünüm (Ctrl+Shift+B)"
+        chosen: bar.splitActive
+        onClicked: bar.splitToggled()
+    }
+
+    // İndirme butonu (aktif indirme varsa ilerleme rozeti ile)
+    ControlButton {
+        id: downloadBtn
+        ink: bar.ink
+        text: bar.activeDownloadCount > 0 ? "" : "↓"
+        hint: bar.activeDownloadCount > 0
+              ? ("İndiriliyor (" + bar.activeDownloadCount + ") — Ctrl+J")
+              : "İndirmeler (Ctrl+J)"
+        chosen: bar.activeDownloadCount > 0
+        onClicked: bar.downloadsRequested()
+
+        Item {
+            anchors.centerIn: parent
+            width: 24
+            height: 24
+            visible: bar.activeDownloadCount > 0
+
+            Canvas {
+                id: ringCanvas
+                anchors.fill: parent
+                property real progress: bar.downloadProgress
+                onProgressChanged: requestPaint()
+                onPaint: {
+                    const ctx = getContext("2d")
+                    ctx.clearRect(0, 0, width, height)
+                    const cx = width / 2
+                    const cy = height / 2
+                    const r = 9
+                    ctx.lineWidth = 2.4
+                    ctx.strokeStyle = bar.ink.hairline
+                    ctx.beginPath()
+                    ctx.arc(cx, cy, r, 0, Math.PI * 2)
+                    ctx.stroke()
+
+                    ctx.strokeStyle = bar.ink.accent
+                    ctx.beginPath()
+                    ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0.08, progress))
+                    ctx.stroke()
+                }
+            }
+            Label {
+                anchors.centerIn: parent
+                text: "↓"
+                font.pixelSize: 11
+                font.weight: Font.Bold
+                color: bar.ink.accent
+            }
+        }
+    }
+}

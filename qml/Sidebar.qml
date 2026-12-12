@@ -1,0 +1,126 @@
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+
+Rectangle {
+    id: sidebar
+    required property var ink
+    property bool open: true
+    property var workspaces: []
+    property var primaryPage: null
+    property var secondaryPage: null
+
+    signal openWorkspaceRequested(var space)
+    signal saveWorkspaceRequested()
+    signal toggleSplitRequested()
+    signal homeRequested()
+    signal downloadsRequested()
+
+    property real panelWidth: open ? 232 : 0
+    Layout.fillHeight: true
+    Layout.preferredWidth: panelWidth
+    visible: panelWidth > 0
+    clip: true
+    color: ink.panel
+
+    Behavior on panelWidth { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+
+    // Sağ ayırıcı çizgi
+    Rectangle {
+        anchors.right: parent.right
+        height: parent.height
+        width: 1
+        color: sidebar.ink.hairline
+    }
+
+    ColumnLayout {
+        width: 232
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        spacing: 6
+
+        Label {
+            Layout.leftMargin: 18
+            Layout.topMargin: 18
+            Layout.bottomMargin: 6
+            text: "Çalışma alanları"
+            color: sidebar.ink.text
+            font.pixelSize: 15
+            font.weight: Font.DemiBold
+        }
+
+        ScrollView {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            contentWidth: availableWidth
+
+            ColumnLayout {
+                width: 208
+                x: 12
+                spacing: 4
+
+                Repeater {
+                    model: sidebar.workspaces
+                    ControlButton {
+                        required property var modelData
+                        ink: sidebar.ink
+                        Layout.fillWidth: true
+                        alignLeft: true
+                        text: "◈  " + modelData.name
+                        hint: modelData.name
+                        chosen: !!(sidebar.primaryPage && sidebar.secondaryPage &&
+                                   sidebar.primaryPage.address === modelData.left &&
+                                   sidebar.secondaryPage.address === modelData.right)
+                        onClicked: sidebar.openWorkspaceRequested(modelData)
+                    }
+                }
+
+                ControlButton {
+                    ink: sidebar.ink
+                    Layout.fillWidth: true
+                    alignLeft: true
+                    text: sidebar.secondaryPage ? "＋  Alanı kaydet" : "◫  Yan yana aç"
+                    enabled: !sidebar.secondaryPage || !!(sidebar.primaryPage && sidebar.primaryPage.address && sidebar.secondaryPage.address)
+                    onClicked: {
+                        if (!sidebar.secondaryPage)
+                            sidebar.toggleSplitRequested()
+                        else
+                            sidebar.saveWorkspaceRequested()
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.leftMargin: 14
+            Layout.rightMargin: 14
+            Layout.preferredHeight: 1
+            color: sidebar.ink.hairline
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: 10
+            Layout.rightMargin: 10
+            Layout.bottomMargin: 14
+            spacing: 4
+
+            ControlButton {
+                ink: sidebar.ink
+                Layout.fillWidth: true
+                alignLeft: true
+                text: "⌂  Ana sayfa"
+                onClicked: sidebar.homeRequested()
+            }
+            ControlButton {
+                ink: sidebar.ink
+                Layout.fillWidth: true
+                alignLeft: true
+                text: "↓  İndirmeler"
+                onClicked: sidebar.downloadsRequested()
+            }
+        }
+    }
+}
