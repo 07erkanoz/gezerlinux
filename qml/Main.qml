@@ -48,7 +48,8 @@ ApplicationWindow {
     property string noteDraftTitle: ""
     property string noteDraftQuote: ""
 
-    readonly property alias incognitoProfile: privateProfile
+    readonly property var incognitoProfile: privateProfile
+    property var normalProfile: null
 
     readonly property var activeSiteCredentials: {
         const _v = vaultVersion
@@ -562,7 +563,34 @@ ApplicationWindow {
     }
 
     onClosing: saveNow()
-    Component.onCompleted: restoreSession()
+    Component.onCompleted: {
+        initProfile(privateProfile, false)
+        normalProfile = testing ? privateProfile : normalProfileProto.instance()
+        if (!testing)
+            initProfile(normalProfile, true)
+        restoreSession()
+    }
+
+    function initProfile(prof, loadExt) {
+        if (!prof) return
+        const scrollScript = WebEngine.script()
+        scrollScript.name = "gezer-smart-scroll"
+        scrollScript.injectionPoint = WebEngineScript.DocumentReady
+        scrollScript.worldId = WebEngineScript.ApplicationWorld
+        scrollScript.runsOnSubFrames = true
+        scrollScript.sourceCode = browser.smart_scroll_script()
+        prof.userScripts.insert(scrollScript)
+
+        if (loadExt) {
+            const fillScript = WebEngine.script()
+            fillScript.name = "gezer-autofill"
+            fillScript.injectionPoint = WebEngineScript.DocumentReady
+            fillScript.worldId = WebEngineScript.ApplicationWorld
+            fillScript.runsOnSubFrames = true
+            fillScript.sourceCode = browser.autofill_script()
+            prof.userScripts.insert(fillScript)
+        }
+    }
 
     Timer { id: storeTimer; interval: 250; onTriggered: window.saveNow() }
 
@@ -604,59 +632,45 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+8"; onActivated: window.switchTabByNumber(8) }
     Shortcut { sequence: "Ctrl+9"; onActivated: window.switchTabByNumber(9) }
 
-    // Chromium profili + Smart Scroll + Otomatik Doldurma + Gömülü Uzantılar
-    WebEngineProfile {
-        id: normalProfile
+    WebEngineProfilePrototype {
+        id: normalProfileProto
         storageName: "gezer"
-        offTheRecord: window.testing
-        Component.onCompleted: {
-            const scrollScript = WebEngine.script()
-            scrollScript.name = "gezer-smart-scroll"
-            scrollScript.injectionPoint = WebEngineScript.DocumentReady
-            scrollScript.worldId = WebEngineScript.ApplicationWorld
-            scrollScript.runsOnSubFrames = true
-            scrollScript.sourceCode = browser.smart_scroll_script()
-            userScripts.insert(scrollScript)
+    }
 
-            const fillScript = WebEngine.script()
-            fillScript.name = "gezer-autofill"
-            fillScript.injectionPoint = WebEngineScript.DocumentReady
-            fillScript.worldId = WebEngineScript.ApplicationWorld
-            fillScript.runsOnSubFrames = true
-            fillScript.sourceCode = browser.autofill_script()
-            userScripts.insert(fillScript)
+    WebEngineProfilePrototype {
+        id: privateProfileProto
+    }
+    readonly property var privateProfile: privateProfileProto.instance()
 
-            if (!window.testing && extensionManager) {
-                try {
-                    const dirs = JSON.parse(browser.bundled_extension_dirs())
-                    for (const dir of dirs)
-                        extensionManager.loadExtension(dir)
-                } catch (e) {}
-            }
-        }
-        onDownloadRequested: function(request) {
+    Connections {
+        target: window.normalProfile
+        function onDownloadRequested(request) {
             window.downloads = [request].concat(window.downloads)
             request.accept()
             downloadsDrawer.open()
         }
     }
 
-    WebEngineProfile {
-        id: privateProfile
-        offTheRecord: true
-        Component.onCompleted: {
-            const scrollScript = WebEngine.script()
-            scrollScript.name = "gezer-smart-scroll-private"
-            scrollScript.injectionPoint = WebEngineScript.DocumentReady
-            scrollScript.worldId = WebEngineScript.ApplicationWorld
-            scrollScript.runsOnSubFrames = true
-            scrollScript.sourceCode = browser.smart_scroll_script()
-            userScripts.insert(scrollScript)
-        }
-        onDownloadRequested: function(request) {
+    Connections {
+        target: window.privateProfile
+        function onDownloadRequested(request) {
             window.downloads = [request].concat(window.downloads)
             request.accept()
             downloadsDrawer.open()
+        }
+    }
+
+    Timer {
+        id: extLoadTimer
+        running: !window.testing
+        interval: 400
+        onTriggered: {
+            if (!window.normalProfile || !window.normalProfile.extensionManager) return
+            try {
+                const dirs = JSON.parse(browser.bundled_extension_dirs())
+                for (const dir of dirs)
+                    window.normalProfile.extensionManager.loadExtension(dir)
+            } catch (e) {}
         }
     }
 
@@ -664,7 +678,7 @@ ApplicationWindow {
     Timer { id: toastTimer; interval: 2200; onTriggered: window.toastMessage = "" }
 
     Connections {
-        target: normalProfile.extensionManager
+        target: window.normalProfile ? window.normalProfile.extensionManager : null
         function onLoadFinished(ext) {
             if (!ext || ext.error) {
                 if (ext && ext.error)
@@ -672,7 +686,7 @@ ApplicationWindow {
                 return
             }
             if (!ext.isEnabled)
-                normalProfile.extensionManager.setExtensionEnabled(ext, true)
+                window.normalProfile.extensionManager.setExtensionEnabled(ext, true)
             const filtered = window.loadedExtensions.filter(item => item.id !== ext.id)
             window.loadedExtensions = filtered.concat({
                 id: ext.id,
