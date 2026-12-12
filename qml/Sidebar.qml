@@ -7,9 +7,13 @@ Rectangle {
     required property var ink
     property bool open: true
     property var workspaces: []
+    property var spaces: ["Genel", "Hukuk"]
+    property string activeSpace: "Genel"
     property var primaryPage: null
     property var secondaryPage: null
 
+    signal selectSpaceRequested(string name)
+    signal createSpaceRequested()
     signal openWorkspaceRequested(var space)
     signal saveWorkspaceRequested()
     signal toggleSplitRequested()
@@ -45,11 +49,57 @@ Rectangle {
 
         Label {
             Layout.leftMargin: 18
-            Layout.topMargin: 18
-            Layout.bottomMargin: 6
+            Layout.topMargin: 16
+            Layout.bottomMargin: 2
             text: "Çalışma alanları"
             color: sidebar.ink.text
-            font.pixelSize: 15
+            font.pixelSize: 14
+            font.weight: Font.DemiBold
+        }
+
+        // Gerçek Opera tarzı sekme grupları
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: 10
+            Layout.rightMargin: 10
+            spacing: 3
+
+            Repeater {
+                model: sidebar.spaces
+                ControlButton {
+                    required property string modelData
+                    ink: sidebar.ink
+                    Layout.fillWidth: true
+                    alignLeft: true
+                    text: (modelData === "Hukuk" ? "⚖  " : "◉  ") + modelData
+                    chosen: sidebar.activeSpace === modelData
+                    onClicked: sidebar.selectSpaceRequested(modelData)
+                }
+            }
+            ControlButton {
+                ink: sidebar.ink
+                Layout.fillWidth: true
+                alignLeft: true
+                text: "＋  Yeni sekme grubu"
+                onClicked: sidebar.createSpaceRequested()
+            }
+        }
+
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.leftMargin: 14
+            Layout.rightMargin: 14
+            Layout.preferredHeight: 1
+            color: sidebar.ink.hairline
+        }
+
+        Label {
+            Layout.leftMargin: 18
+            Layout.topMargin: 4
+            Layout.bottomMargin: 2
+            text: "Yan yana düzenler"
+            color: sidebar.ink.muted
+            font.pixelSize: 12
             font.weight: Font.DemiBold
         }
 

@@ -1,5 +1,5 @@
 pkgname=gezer
-pkgver=0.2.1
+pkgver=0.3.0
 pkgrel=1
 pkgdesc='Gezer masaüstü tarayıcısı (LifeOS Linux sürümü)'
 arch=(x86_64)
@@ -27,4 +27,6 @@ package() {
   install -Dm644 "$startdir/tr.com.lifeos.Gezer.desktop" "$pkgdir/usr/share/applications/tr.com.lifeos.Gezer.desktop"
   install -dm755 "$pkgdir/usr/share/gezer/extensions"
   cp -a "$startdir/extensions/." "$pkgdir/usr/share/gezer/extensions/"
+  install -dm755 "$pkgdir/usr/share/gezer/assets"
+  cp -a "$startdir/assets/." "$pkgdir/usr/share/gezer/assets/"
 }

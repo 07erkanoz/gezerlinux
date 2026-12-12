@@ -1,11 +1,25 @@
+mod adblock;
 mod browser;
+mod ipc;
 mod library;
+mod permissions;
 mod vault;
 
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};
-use std::process::ExitCode;
+use std::{env, process::ExitCode};
 
 fn main() -> ExitCode {
+    let smoke = env::args().any(|a| a == "--smoke-test");
+    if !smoke {
+        let initial_arg = env::args().skip(1).find(|a| !a.starts_with('-'));
+        if ipc::try_forward_to_running(initial_arg.as_deref()) {
+            return ExitCode::SUCCESS;
+        }
+        ipc::start_listener();
+        // 88 bin alan adlı reklam engelleyici listesini arka planda ısıt
+        let _ = adblock::AdblockEngine::global();
+    }
+
     browser::initialize();
     let mut app = QGuiApplication::new();
     if let Some(mut application) = app.as_mut() {

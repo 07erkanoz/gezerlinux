@@ -27,6 +27,8 @@ RowLayout {
     signal zoomResetRequested()
     signal queryEdited(string text)
     signal extensionClicked(var ext)
+    signal siteControlsRequested()
+    signal readerModeRequested()
 
     spacing: 5
 
@@ -88,13 +90,14 @@ RowLayout {
             anchors.rightMargin: 12
             spacing: 8
 
-            // Güvenlik / HTTPS simgesi
+            // Güvenlik / HTTPS + Site Denetimi düğmesi
             Rectangle {
                 visible: bar.isHttps || bar.isHttp
-                Layout.preferredWidth: 22
-                Layout.preferredHeight: 22
-                radius: 11
-                color: bar.isHttps ? Qt.rgba(bar.ink.secure.r, bar.ink.secure.g, bar.ink.secure.b, 0.14) :
+                Layout.preferredWidth: 24
+                Layout.preferredHeight: 24
+                radius: 12
+                color: secMouse.containsMouse ? bar.ink.hover :
+                       bar.isHttps ? Qt.rgba(bar.ink.secure.r, bar.ink.secure.g, bar.ink.secure.b, 0.14) :
                                      Qt.rgba(bar.ink.danger.r, bar.ink.danger.g, bar.ink.danger.b, 0.14)
                 Label {
                     anchors.centerIn: parent
@@ -102,9 +105,15 @@ RowLayout {
                     font.pixelSize: 11
                     color: bar.isHttps ? bar.ink.secure : bar.ink.danger
                 }
-                ToolTip.visible: secHover.hovered
-                ToolTip.text: bar.isHttps ? "Güvenli bağlantı (HTTPS)" : "Güvenli olmayan bağlantı (HTTP)"
-                HoverHandler { id: secHover }
+                MouseArea {
+                    id: secMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: bar.siteControlsRequested()
+                }
+                ToolTip.visible: secMouse.containsMouse
+                ToolTip.text: (bar.isHttps ? "Güvenli (HTTPS)" : "Güvensiz (HTTP)") + " — Site denetimi & izinler"
             }
 
             Label {
@@ -166,6 +175,29 @@ RowLayout {
                 ToolTip.visible: hovered
                 ToolTip.text: "Yakınlaştırmayı sıfırla (Ctrl+0)"
                 onClicked: bar.zoomResetRequested()
+            }
+
+            // Okuma modu düğmesi
+            Button {
+                visible: !!(bar.activePage && !bar.activePage.home && bar.activePage.address !== "")
+                flat: true
+                hoverEnabled: true
+                padding: 0
+                Layout.preferredWidth: 26
+                Layout.preferredHeight: 26
+                contentItem: Label {
+                    text: "📖"
+                    font.pixelSize: 14
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+                background: Rectangle {
+                    radius: 8
+                    color: parent.hovered ? bar.ink.hover : "transparent"
+                }
+                ToolTip.visible: hovered
+                ToolTip.text: "Okuma modu"
+                onClicked: bar.readerModeRequested()
             }
 
             // Yer imi yıldızı

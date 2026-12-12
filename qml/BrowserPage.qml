@@ -17,6 +17,8 @@ Item {
     property bool incognito: false
     property bool devToolsOpen: false
     property bool hasBeenShown: false
+    property string spaceName: "Genel"
+    property double lastActiveMs: Date.now()
     property var preview: null
     property string previewAddress: ""
 
@@ -52,6 +54,14 @@ Item {
     }
     function toggleDevTools() {
         if (!home) devToolsOpen = !devToolsOpen
+    }
+    function toggleReaderMode() {
+        if (!web.item || home) return
+        web.item.runJavaScript(page.hostWindow.readerScriptCode(), WebEngineScript.ApplicationWorld)
+    }
+    function exportPdf(filePath) {
+        if (!web.item || home || !filePath) return
+        web.item.printToPdf(filePath)
     }
 
     function fillCredential(username, password, autoLogin, force) {
@@ -124,13 +134,28 @@ Item {
                     }
                 }
                 onJavaScriptConsoleMessage: function(level, message, lineNumber, sourceID) {
-                    if (message && message.startsWith("__GEZER_CRED__:")) {
+                    if (!message) return
+                    if (message.startsWith("__GEZER_CRED__:")) {
                         try {
                             const payload = JSON.parse(message.slice("__GEZER_CRED__:".length))
                             if (!page.incognito)
                                 page.hostWindow.handleCapturedCredential(payload)
                         } catch (e) {}
+                    } else if (message.startsWith("__GEZER_AVUKATOS__:")) {
+                        try {
+                            const payload = JSON.parse(message.slice("__GEZER_AVUKATOS__:".length))
+                            page.hostWindow.handleAvukatosMessage(page, payload)
+                        } catch (e) {}
                     }
+                }
+                onPermissionRequested: function(permissionRequest) {
+                    page.hostWindow.handlePermissionRequest(permissionRequest)
+                }
+                onPdfPrintingFinished: function(filePath, success) {
+                    if (success)
+                        page.hostWindow.showToast("PDF kaydedildi: " + filePath.split("/").pop())
+                    else
+                        page.hostWindow.showToast("PDF kaydedilemedi")
                 }
                 onContextMenuRequested: function(request) {
                     request.accepted = true
@@ -256,6 +281,14 @@ Item {
         MenuItem {
             text: "🗒  Bu sayfaya not ekle…"
             onTriggered: page.hostWindow.openNoteDialog(page.address, page.caption, "")
+        }
+        MenuItem {
+            text: "📖  Okuma modu"
+            onTriggered: page.toggleReaderMode()
+        }
+        MenuItem {
+            text: "📄  PDF olarak kaydet (Ctrl+P)"
+            onTriggered: page.hostWindow.saveActivePageAsPdf()
         }
         MenuItem {
             text: "🔎  Sayfada bul (Ctrl+F)"

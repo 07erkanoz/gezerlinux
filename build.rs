@@ -1,7 +1,7 @@
 use cxx_qt_build::{CxxQtBuilder, QmlModule};
 
 fn main() {
-    CxxQtBuilder::new_qml_module(
+    let builder = CxxQtBuilder::new_qml_module(
         QmlModule::new("LifeOS.Gezer").qml_files([
             "qml/Main.qml",
             "qml/Theme.qml",
@@ -16,6 +16,13 @@ fn main() {
     .qt_module("Qml")
     .qt_module("Quick")
     .qt_module("WebEngineQuick")
-    .files(["src/browser.rs"])
+    .files(["src/browser.rs"]);
+
+    unsafe {
+        builder.cc_builder(|cc| {
+            cc.file("src/adblock_interceptor.cpp");
+            cc.include("src");
+        })
+    }
     .build();
 }

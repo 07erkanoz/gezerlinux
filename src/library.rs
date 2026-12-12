@@ -31,6 +31,50 @@ fn gen_id(prefix: &str, seed: &str) -> String {
     format!("{prefix}-{hash:016x}")
 }
 
+fn decode_html_entities(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+}
+
+pub fn pdf_output_path(title: &str) -> String {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let dl = if home.join("İndirilenler").is_dir() {
+        home.join("İndirilenler")
+    } else if home.join("Downloads").is_dir() {
+        home.join("Downloads")
+    } else {
+        home
+    };
+    let clean: String = title
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(64)
+        .collect();
+    let stem = if clean.is_empty() {
+        "gezer-sayfa".to_owned()
+    } else {
+        clean
+    };
+    dl.join(format!("{stem}-{}.pdf", now_epoch()))
+        .to_string_lossy()
+        .into_owned()
+}
+
 fn atomic_write<T: Serialize>(path: &PathBuf, value: &T) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -89,6 +133,8 @@ pub struct QuoteNote {
     pub quote: String,
     #[serde(default)]
     pub note: String,
+    #[serde(default)]
+    pub collection: String,
     #[serde(rename = "createdAt", default)]
     pub created_at: u64,
     #[serde(rename = "updatedAt", default)]
@@ -217,6 +263,67 @@ impl LibraryStore {
         changed
     }
 
+    /// Chrome / Opera / Firefox Netscape bookmarks.html içe aktarma.
+    pub fn import_bookmarks_html(&self, html: &str) -> usize {
+        let mut list = self.read_bookmarks_raw();
+        let mut existing: std::collections::HashSet<String> = list
+            .iter()
+            .filter(|b| !b.deleted)
+            .map(|b| b.url.clone())
+            .collect();
+        let now = now_epoch();
+        let mut added = 0usize;
+        let mut current_folder = String::new();
+
+        for line in html.lines() {
+            let trimmed = line.trim();
+            let lower = trimmed.to_ascii_lowercase();
+            if let Some(h3_start) = lower.find("<h3") {
+                if let Some(gt) = trimmed[h3_start..].find('>') {
+                    let rest = &trimmed[h3_start + gt + 1..];
+                    if let Some(end) = rest.to_ascii_lowercase().find("</h3>") {
+                        current_folder = decode_html_entities(rest[..end].trim());
+                    }
+                }
+            }
+            if let Some(a_start) = lower.find("<a ") {
+                let tag_slice = &trimmed[a_start..];
+                let tag_lower = tag_slice.to_ascii_lowercase();
+                if let Some(href_pos) = tag_lower.find("href=\"") {
+                    let after_href = &tag_slice[href_pos + 6..];
+                    if let Some(q_end) = after_href.find('"') {
+                        let url = decode_html_entities(after_href[..q_end].trim());
+                        if is_web(&url) && existing.insert(url.clone()) {
+                            let title = tag_slice
+                                .find('>')
+                                .and_then(|gt| {
+                                    let body = &tag_slice[gt + 1..];
+                                    body.to_ascii_lowercase()
+                                        .find("</a>")
+                                        .map(|e| decode_html_entities(body[..e].trim()))
+                                })
+                                .filter(|t| !t.is_empty())
+                                .unwrap_or_else(|| url.clone());
+                            list.push(Bookmark {
+                                id: gen_id("bm", &url),
+                                title,
+                                url,
+                                folder: current_folder.clone(),
+                                updated_at: now,
+                                deleted: false,
+                            });
+                            added += 1;
+                        }
+                    }
+                }
+            }
+        }
+        if added > 0 {
+            let _ = atomic_write(&self.bookmarks_path(), &list);
+        }
+        added
+    }
+
     // ── Geçmiş ──────────────────────────────────────────────────────────────
 
     pub fn list_history(&self, query: &str, limit: usize) -> Vec<HistoryEntry> {
@@ -293,6 +400,7 @@ impl LibraryStore {
                     || n.quote.to_lowercase().contains(&q)
                     || n.note.to_lowercase().contains(&q)
                     || n.page_title.to_lowercase().contains(&q)
+                    || n.collection.to_lowercase().contains(&q)
                     || n.url.to_lowercase().contains(&q)
             })
             .collect();
@@ -300,7 +408,14 @@ impl LibraryStore {
         list
     }
 
-    pub fn add_note(&self, url: &str, page_title: &str, quote: &str, note: &str) -> bool {
+    pub fn add_note(
+        &self,
+        url: &str,
+        page_title: &str,
+        quote: &str,
+        note: &str,
+        collection: &str,
+    ) -> bool {
         let url = url.trim();
         let quote = quote.trim();
         let note = note.trim();
@@ -320,6 +435,7 @@ impl LibraryStore {
             page_title: title,
             quote: quote.to_owned(),
             note: note.to_owned(),
+            collection: collection.trim().to_owned(),
             created_at: now,
             updated_at: now,
             deleted: false,
@@ -462,12 +578,20 @@ mod tests {
             "https://avukat.uyap.gov.tr/dava",
             "UYAP Dava Dosyası",
             "Bilirkişi raporu 15 gün içinde sunulacaktır.",
-            "Süreyi takvime ekle"
+            "Süreyi takvime ekle",
+            "2026/145 E."
         ));
         let notes = lib.list_notes("bilirkişi");
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].page_title, "UYAP Dava Dosyası");
+        assert_eq!(notes[0].collection, "2026/145 E.");
         assert!(notes[0].created_at > 0);
+
+        let imported = lib.import_bookmarks_html(
+            "<DT><H3>Hukuk</H3><DL><DT><A HREF=\"https://mevzuat.gov.tr/\">Mevzuat</A></DL>",
+        );
+        assert_eq!(imported, 1);
+        assert!(lib.is_bookmarked("https://mevzuat.gov.tr/"));
 
         let bundle = lib.export_sync(vec!["https://avukatos.com.tr/".into()]);
         let lib2 = temp_lib("remote");

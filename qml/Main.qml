@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import QtQuick.Effects
 import QtWebEngine
@@ -25,8 +26,16 @@ ApplicationWindow {
     property bool testing: browser.smoke_test()
     property var tabs: []
     property var closedTabs: []
+    property var spaces: ["Genel", "Hukuk"]
+    property string activeSpace: "Genel"
     property var workspaces: []
     property var customShortcuts: []
+    property var pendingPermission: null
+    property string pendingPermKind: ""
+    property string pendingPermLabel: ""
+    property int siteControlVersion: 0
+
+    readonly property var visibleTabs: tabs.filter(t => t && (t.spaceName === activeSpace || t.pinned))
     property var active: null
     property var primary: null
     property var secondary: null
@@ -146,6 +155,167 @@ ApplicationWindow {
         return browser.destination(text)
     }
 
+    function readerScriptCode() {
+        return browser.reader_script()
+    }
+
+    function saveActivePageAsPdf() {
+        if (!active || active.home) return
+        const path = browser.pdf_path_for(active.caption)
+        active.exportPdf(path)
+    }
+
+    function selectSpace(name) {
+        if (!name || activeSpace === name) return
+        activeSpace = name
+        const spaceTabs = tabs.filter(t => t && t.spaceName === name)
+        if (spaceTabs.length > 0) {
+            primary = spaceTabs[0]
+            secondary = null
+            active = primary
+            arrange()
+        } else {
+            addTab("", true, false, false)
+        }
+        queueSave()
+    }
+
+    function addSpace(name) {
+        const clean = name.trim()
+        if (!clean || spaces.includes(clean)) return
+        spaces = spaces.concat(clean)
+        selectSpace(clean)
+    }
+
+    function permissionKindName(permType) {
+        switch (permType) {
+            case WebEnginePermission.PermissionType.Notifications: return "notifications"
+            case WebEnginePermission.PermissionType.MediaAudioCapture: return "microphone"
+            case WebEnginePermission.PermissionType.MediaVideoCapture: return "camera"
+            case WebEnginePermission.PermissionType.MediaAudioVideoCapture: return "camera"
+            case WebEnginePermission.PermissionType.Geolocation: return "geolocation"
+            case WebEnginePermission.PermissionType.ClipboardReadWrite: return "clipboard"
+            default: return "other"
+        }
+    }
+
+    function permissionLabelTr(kind) {
+        switch (kind) {
+            case "notifications": return "masaüstü bildirimleri göndermek"
+            case "camera": return "kameranı kullanmak"
+            case "microphone": return "mikrofonunu kullanmak"
+            case "geolocation": return "konumuna erişmek"
+            case "clipboard": return "panoya erişmek"
+            default: return "özel izin kullanmak"
+        }
+    }
+
+    function handlePermissionRequest(perm) {
+        if (!perm || !perm.isValid) return
+        const origin = perm.origin.toString()
+        const kind = permissionKindName(perm.permissionType)
+        const saved = browser.permission_get(origin, kind)
+        if (saved === "allow") {
+            perm.grant()
+            return
+        }
+        if (saved === "deny") {
+            perm.deny()
+            return
+        }
+        pendingPermission = perm
+        pendingPermKind = kind
+        pendingPermLabel = permissionLabelTr(kind)
+    }
+
+    function resolvePendingPermission(decision) {
+        if (!pendingPermission) return
+        const origin = pendingPermission.origin.toString()
+        if (decision === "allow") {
+            browser.permission_set(origin, pendingPermKind, "allow")
+            pendingPermission.grant()
+            showToast("İzin verildi: " + siteFor(origin))
+        } else if (decision === "deny") {
+            browser.permission_set(origin, pendingPermKind, "deny")
+            pendingPermission.deny()
+            showToast("Engellendi: " + siteFor(origin))
+        } else {
+            pendingPermission.deny()
+        }
+        pendingPermission = null
+        siteControlVersion++
+    }
+
+    function handleAvukatosMessage(sourcePage, msg) {
+        if (!msg || !msg.t) return
+        switch (msg.t) {
+            case "yanBolmedeAc": {
+                const raw = (msg.adres || "").toString()
+                if (!raw) return
+                const full = raw.startsWith("http") ? raw : ("https://avukatos.com.tr" + (raw.startsWith("/") ? "" : "/") + raw)
+                if (secondary && secondary !== sourcePage) {
+                    secondary.navigate(full)
+                    active = secondary
+                    arrange()
+                } else {
+                    const newTab = addTab(full, false, false, false)
+                    primary = sourcePage
+                    secondary = newTab
+                    active = newTab
+                    arrange()
+                }
+                queueSave()
+                break
+            }
+            case "hatirlat": {
+                const id = (msg.id || ("h-" + Date.now())).toString()
+                const zaman = Number(msg.zaman || 0)
+                const baslik = (msg.baslik || "AvukatOS Hatırlatma").toString()
+                const ayrinti = (msg.ayrinti || msg.dosyaNo || "").toString()
+                if (browser.avukatos_schedule_reminder(id, zaman, baslik, ayrinti))
+                    showToast("Hatırlatma kuruldu: " + baslik)
+                break
+            }
+            case "hatirlatmaSil":
+                browser.avukatos_cancel_reminder((msg.id || "").toString())
+                break
+            case "oturumSuresi": {
+                const bitis = Number(msg.bitis || 0)
+                const uyari = bitis - 15 * 60 * 1000
+                const kanal = (msg.kanal || "masa").toString()
+                browser.avukatos_schedule_reminder(
+                    "uyap-oturum-" + kanal,
+                    uyari,
+                    "UYAP oturumu yakında düşecek",
+                    "Yaklaşık 15 dakika kaldı. AvukatOS üzerinden yenileyebilirsin."
+                )
+                break
+            }
+            case "imzaKodu":
+                browser.desktop_notify(
+                    "Mobil İmza Kodu: " + (msg.kod || ""),
+                    (msg.belge || "İmza onayı bekleniyor").toString(),
+                    "critical"
+                )
+                break
+            case "imzaBitti":
+                showToast("İmza işlemi tamamlandı")
+                break
+            case "takvimeEkle": {
+                const startMs = Number(msg.baslangic || Date.now())
+                const endMs = Number(msg.bitis || (startMs + 3600000))
+                if (browser.avukatos_export_ics(
+                        (msg.baslik || "AvukatOS Etkinliği").toString(),
+                        startMs, endMs,
+                        (msg.yer || "").toString(),
+                        (msg.aciklama || "").toString())) {
+                    showToast("Takvim etkinliği açıldı")
+                }
+                break
+            }
+        }
+    }
+
     function formatEpoch(sec) {
         if (!sec) return ""
         const d = new Date(sec * 1000)
@@ -198,7 +368,7 @@ ApplicationWindow {
     }
 
     function saveQuoteInstant(url, title, quote) {
-        if (browser.note_add(url, title, quote, "")) {
+        if (browser.note_add(url, title, quote, "", "")) {
             refreshNotes("")
             showToast("Alıntı kaydedildi")
         }
@@ -250,6 +420,7 @@ ApplicationWindow {
             primary = page
         }
         active = page
+        page.lastActiveMs = Date.now()
         arrange()
         queueSave()
     }
@@ -323,13 +494,14 @@ ApplicationWindow {
             page.navigate(url)
     }
 
-    function addTab(address, show, pinned, incognito) {
+    function addTab(address, show, pinned, incognito, spaceOverride) {
         const page = tabComponent.createObject(parking, {
             ink: ink,
             webProfile: normalProfile,
             hostWindow: window,
             pinned: pinned === true,
-            incognito: incognito === true
+            incognito: incognito === true,
+            spaceName: spaceOverride || activeSpace
         })
         if (page.pinned) {
             let insertAt = 0
@@ -359,6 +531,7 @@ ApplicationWindow {
                 primary = page
         }
         active = page
+        page.lastActiveMs = Date.now()
         arrange()
         queueSave()
     }
@@ -470,6 +643,7 @@ ApplicationWindow {
         if (!page || page === primary) return
         secondary = page
         active = page
+        page.lastActiveMs = Date.now()
         arrange()
         queueSave()
     }
@@ -527,6 +701,9 @@ ApplicationWindow {
                 dark: dark,
                 panelOpen: panelOpen,
                 pinnedCount: pinCount,
+                activeSpace: activeSpace,
+                spaces: spaces,
+                tabSpaces: persistent.map(page => page.spaceName),
                 urls: persistent.map(page => page.address),
                 current: Math.max(0, persistent.indexOf(active)),
                 workspaces: workspaces,
@@ -542,10 +719,13 @@ ApplicationWindow {
         panelOpen = state.panelOpen !== false
         workspaces = state.workspaces || []
         customShortcuts = state.shortcuts || []
+        spaces = (state.spaces && state.spaces.length) ? state.spaces : ["Genel", "Hukuk"]
+        activeSpace = state.activeSpace && spaces.includes(state.activeSpace) ? state.activeSpace : spaces[0]
         const addresses = state.urls || []
+        const tabSpaces = state.tabSpaces || []
         const pinnedCount = state.pinnedCount || 0
         for (let i = 0; i < addresses.length; i++)
-            addTab(addresses[i], false, i < pinnedCount)
+            addTab(addresses[i], false, i < pinnedCount, false, tabSpaces[i] || activeSpace)
         if (!tabs.length)
             addTab("", false, false)
         if (state.split) {
@@ -573,6 +753,8 @@ ApplicationWindow {
 
     function initProfile(prof, loadExt) {
         if (!prof) return
+        browser.attach_adblock(prof)
+
         const scrollScript = WebEngine.script()
         scrollScript.name = "gezer-smart-scroll"
         scrollScript.injectionPoint = WebEngineScript.DocumentReady
@@ -589,6 +771,14 @@ ApplicationWindow {
             fillScript.runsOnSubFrames = true
             fillScript.sourceCode = browser.autofill_script()
             prof.userScripts.insert(fillScript)
+
+            const avukatosScript = WebEngine.script()
+            avukatosScript.name = "gezer-avukatos-bridge"
+            avukatosScript.injectionPoint = WebEngineScript.DocumentCreation
+            avukatosScript.worldId = WebEngineScript.MainWorld
+            avukatosScript.runsOnSubFrames = false
+            avukatosScript.sourceCode = browser.avukatos_bridge_script()
+            prof.userScripts.insert(avukatosScript)
         }
     }
 
@@ -601,6 +791,8 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+Shift+T"; onActivated: window.reopenClosedTab() }
     Shortcut { sequence: "Ctrl+L"; onActivated: addressBar.focusAddress() }
     Shortcut { sequence: "Ctrl+F"; onActivated: window.openFindBar() }
+    Shortcut { sequence: "Ctrl+P"; onActivated: window.saveActivePageAsPdf() }
+    Shortcut { sequence: "Ctrl+Shift+A"; onActivated: { tabSearchInput.clear(); tabSearchPopup.open(); tabSearchInput.forceActiveFocus() } }
     Shortcut { sequence: "Ctrl+D"; onActivated: window.toggleActiveBookmark() }
     Shortcut { sequence: "Ctrl+H"; onActivated: window.openHistory() }
     Shortcut { sequence: "F12"; onActivated: if (window.active) window.active.toggleDevTools() }
@@ -648,6 +840,43 @@ ApplicationWindow {
             window.downloads = [request].concat(window.downloads)
             request.accept()
             downloadsDrawer.open()
+        }
+        function onPresentNotification(notification) {
+            if (!notification) return
+            notification.show()
+            browser.desktop_notify(notification.title || "Gezer", notification.message || "", "normal")
+        }
+    }
+
+    // Tek örnek (Single Instance) IPC dinleyici
+    Timer {
+        running: !window.testing
+        interval: 250
+        repeat: true
+        onTriggered: {
+            const incoming = browser.poll_incoming_url()
+            if (!incoming) return
+            window.raise()
+            window.requestActivate()
+            if (incoming !== "__FOCUS__")
+                window.addTab(incoming, true, false, false)
+        }
+    }
+
+    // Sekme uyutma (20 dk kullanılmayan arka plan sekmelerinin RAM'ini boşaltır)
+    Timer {
+        running: !window.testing
+        interval: 300000
+        repeat: true
+        onTriggered: {
+            const cutoff = Date.now() - 20 * 60 * 1000
+            for (const entry of window.tabs) {
+                if (entry && entry !== window.primary && entry !== window.secondary &&
+                        !entry.pinned && !entry.home && !entry.recentlyAudible &&
+                        entry.hasBeenShown && entry.lastActiveMs < cutoff) {
+                    entry.hasBeenShown = false
+                }
+            }
         }
     }
 
@@ -814,7 +1043,7 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 38
                         ink: ink
-                        tabs: window.tabs
+                        tabs: window.visibleTabs
                         activePage: window.active
                         primaryPage: window.primary
                         secondaryPage: window.secondary
@@ -891,6 +1120,11 @@ ApplicationWindow {
                     onIncognitoRequested: window.addTab("", true, false, true)
                     onZoomResetRequested: if (window.active) window.active.zoomReset()
                     onQueryEdited: text => window.updateSuggestions(text)
+                    onSiteControlsRequested: {
+                        window.siteControlVersion++
+                        siteControlsPopup.open()
+                    }
+                    onReaderModeRequested: if (window.active) window.active.toggleReaderMode()
                     onExtensionClicked: ext => {
                         if (ext && ext.popupUrl && ext.popupUrl.toString() !== "") {
                             extensionPopup.extensionTitle = ext.name || "Uzantı"
@@ -899,6 +1133,41 @@ ApplicationWindow {
                         }
                     }
                 }
+            }
+        }
+
+        // Site izin istemi cam çubuğu (Bildirimler, Kamera, Mikrofon, Konum)
+        Rectangle {
+            visible: window.pendingPermission !== null
+            Layout.fillWidth: true
+            Layout.preferredHeight: visible ? 48 : 0
+            color: ink.card
+            clip: true
+
+            Rectangle {
+                anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+                height: 1
+                color: ink.hairline
+            }
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 16
+                anchors.rightMargin: 12
+                spacing: 10
+                Label { text: "🔔"; font.pixelSize: 16 }
+                Label {
+                    Layout.fillWidth: true
+                    color: ink.text
+                    font.pixelSize: 13
+                    elide: Text.ElideRight
+                    text: window.pendingPermission
+                          ? (window.siteFor(window.pendingPermission.origin.toString()) + " " + window.pendingPermLabel + " istiyor.")
+                          : ""
+                }
+                ControlButton { ink: ink; chosen: true; text: "İzin ver"; onClicked: window.resolvePendingPermission("allow") }
+                ControlButton { ink: ink; dangerHover: true; text: "Engelle"; onClicked: window.resolvePendingPermission("deny") }
+                ControlButton { ink: ink; text: "×"; onClicked: window.resolvePendingPermission("dismiss") }
             }
         }
 
@@ -1020,9 +1289,17 @@ ApplicationWindow {
                 id: sidebar
                 ink: ink
                 open: window.panelOpen
+                spaces: window.spaces
+                activeSpace: window.activeSpace
                 workspaces: window.workspaces
                 primaryPage: window.primary
                 secondaryPage: window.secondary
+                onSelectSpaceRequested: name => window.selectSpace(name)
+                onCreateSpaceRequested: {
+                    spaceNameInput.clear()
+                    spaceDialog.open()
+                    spaceNameInput.forceActiveFocus()
+                }
                 onOpenWorkspaceRequested: space => window.openWorkspace(space)
                 onToggleSplitRequested: window.toggleSplit()
                 onSaveWorkspaceRequested: {
@@ -1489,6 +1766,17 @@ ApplicationWindow {
                     elide: Text.ElideRight
                 }
             }
+            TextField {
+                id: noteCollectionInput
+                Layout.fillWidth: true
+                Layout.preferredHeight: 36
+                placeholderText: "Koleksiyon / Dosya adı (isteğe bağlı, ör. 2026/145 E.)"
+                placeholderTextColor: ink.muted
+                color: ink.text
+                font.pixelSize: 13
+                leftPadding: 10
+                background: Rectangle { radius: 9; color: ink.inputBg; border.color: ink.border }
+            }
             TextArea {
                 id: noteInput
                 Layout.fillWidth: true
@@ -1502,7 +1790,7 @@ ApplicationWindow {
             }
         }
         onAccepted: {
-            if (browser.note_add(window.noteDraftUrl, window.noteDraftTitle, window.noteDraftQuote, noteInput.text)) {
+            if (browser.note_add(window.noteDraftUrl, window.noteDraftTitle, window.noteDraftQuote, noteInput.text, noteCollectionInput.text)) {
                 window.refreshNotes("")
                 window.showToast("Not kaydedildi")
             }
@@ -1523,6 +1811,12 @@ ApplicationWindow {
             RowLayout {
                 Layout.fillWidth: true
                 Label { text: "★  Yer imleri"; color: ink.text; font.pixelSize: 19; font.weight: Font.DemiBold; Layout.fillWidth: true }
+                ControlButton {
+                    ink: ink
+                    text: "İçe aktar"
+                    hint: "Chrome / Opera / Firefox HTML yer imlerini içe aktar"
+                    onClicked: bookmarkFileDialog.open()
+                }
                 ControlButton { ink: ink; text: "×"; onClicked: bookmarksDrawer.close() }
             }
             Label { visible: window.bookmarksList.length === 0; text: "Henüz yer imi yok. Adres çubuğundaki ☆ simgesiyle ekleyebilirsin."; color: ink.muted; wrapMode: Text.WordWrap; Layout.fillWidth: true }
@@ -1808,6 +2102,219 @@ ApplicationWindow {
             color: ink.text
             font.pixelSize: 13
             font.weight: Font.Medium
+        }
+    }
+
+    // Chrome / Opera yer imi HTML içe aktarma diyaloğu
+    FileDialog {
+        id: bookmarkFileDialog
+        title: "Yer imi HTML dosyası seç (Chrome / Opera / Firefox)"
+        nameFilters: ["HTML yer imleri (*.html *.htm)", "Tüm dosyalar (*)"]
+        onAccepted: {
+            const count = browser.bookmarks_import_file(selectedFile.toString())
+            window.refreshBookmarks()
+            if (count > 0)
+                window.showToast(count + " yeni yer imi içe aktarıldı")
+            else if (count === 0)
+                window.showToast("Tüm yer imleri zaten kayıtlı")
+            else
+                window.showToast("Dosya okunamadı")
+        }
+    }
+
+    // Yeni sekme grubu diyaloğu
+    Dialog {
+        id: spaceDialog
+        title: "Yeni sekme grubu"
+        anchors.centerIn: parent
+        modal: true
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        background: Rectangle { color: ink.card; radius: 14; border.color: ink.border }
+        contentItem: TextField {
+            id: spaceNameInput
+            placeholderText: "Örn. Araştırma, Dava Dosyaları"
+            Layout.preferredWidth: 280
+            onAccepted: spaceDialog.accept()
+        }
+        onAccepted: window.addSpace(spaceNameInput.text)
+    }
+
+    // Site Denetimi & İzinler Popup'ı
+    Popup {
+        id: siteControlsPopup
+        x: 160
+        y: 100
+        width: 340
+        padding: 16
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        background: Rectangle { radius: 14; color: ink.card; border.color: ink.border }
+
+        readonly property string currentUrl: window.active ? window.active.address : ""
+        readonly property bool siteAllowed: {
+            const _v = window.siteControlVersion
+            return currentUrl ? browser.adblock_is_site_allowed(currentUrl) : false
+        }
+        readonly property var sitePerms: {
+            const _v = window.siteControlVersion
+            if (!currentUrl) return ({})
+            try { return JSON.parse(browser.permissions_for_origin(currentUrl)) }
+            catch (e) { return ({}) }
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 10
+            Label {
+                text: siteControlsPopup.currentUrl ? window.siteFor(siteControlsPopup.currentUrl) : "Site denetimi"
+                color: ink.text
+                font.pixelSize: 15
+                font.weight: Font.DemiBold
+                elide: Text.ElideRight
+                Layout.fillWidth: true
+            }
+            Rectangle { Layout.fillWidth: true; height: 1; color: ink.hairline }
+
+            // Reklam & izleyici engelleyici
+            RowLayout {
+                Layout.fillWidth: true
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+                    Label { text: "🛡 Reklam & izleyici engeli"; color: ink.text; font.pixelSize: 13; font.weight: Font.Medium }
+                    Label {
+                        text: browser.adblock_rule_count() + " kural · " + browser.adblock_blocked_count() + " engellendi"
+                        color: ink.muted
+                        font.pixelSize: 11
+                    }
+                }
+                ControlButton {
+                    ink: ink
+                    chosen: !siteControlsPopup.siteAllowed
+                    text: siteControlsPopup.siteAllowed ? "Kapalı" : "Açık"
+                    onClicked: {
+                        browser.adblock_set_site_allowed(siteControlsPopup.currentUrl, !siteControlsPopup.siteAllowed)
+                        window.siteControlVersion++
+                        if (window.active) window.active.reload()
+                    }
+                }
+            }
+
+            Rectangle { Layout.fillWidth: true; height: 1; color: ink.hairline }
+            Label { text: "Site izinleri"; color: ink.muted; font.pixelSize: 12; font.weight: Font.DemiBold }
+
+            Repeater {
+                model: [
+                    { key: "notifications", label: "🔔 Bildirimler" },
+                    { key: "camera", label: "📷 Kamera" },
+                    { key: "microphone", label: "🎙 Mikrofon" },
+                    { key: "geolocation", label: "📍 Konum" }
+                ]
+                RowLayout {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    readonly property string state: siteControlsPopup.sitePerms[modelData.key] || "ask"
+                    Label { text: modelData.label; color: ink.text; font.pixelSize: 13; Layout.fillWidth: true }
+                    ControlButton {
+                        ink: window.ink
+                        chosen: state === "allow"
+                        text: state === "allow" ? "İzinli" : state === "deny" ? "Engelli" : "Sor"
+                        onClicked: {
+                            const next = state === "allow" ? "deny" : state === "deny" ? "ask" : "allow"
+                            browser.permission_set(siteControlsPopup.currentUrl, modelData.key, next)
+                            window.siteControlVersion++
+                        }
+                    }
+                }
+            }
+
+            Rectangle { Layout.fillWidth: true; height: 1; color: ink.hairline }
+            RowLayout {
+                Layout.fillWidth: true
+                ControlButton {
+                    ink: ink
+                    Layout.fillWidth: true
+                    text: "📖 Okuma modu"
+                    onClicked: { siteControlsPopup.close(); if (window.active) window.active.toggleReaderMode() }
+                }
+                ControlButton {
+                    ink: ink
+                    Layout.fillWidth: true
+                    text: "📄 PDF kaydet"
+                    onClicked: { siteControlsPopup.close(); window.saveActivePageAsPdf() }
+                }
+            }
+        }
+    }
+
+    // Sekme Arama Paleti (Ctrl+Shift+A)
+    Popup {
+        id: tabSearchPopup
+        anchors.centerIn: parent
+        width: Math.min(520, window.width - 40)
+        height: Math.min(420, window.height - 80)
+        modal: true
+        padding: 14
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        background: Rectangle { radius: 16; color: ink.card; border.color: ink.border }
+
+        contentItem: ColumnLayout {
+            spacing: 10
+            TextField {
+                id: tabSearchInput
+                Layout.fillWidth: true
+                Layout.preferredHeight: 40
+                placeholderText: "Açık sekmelerde ara… (Ctrl+Shift+A)"
+                placeholderTextColor: ink.muted
+                color: ink.text
+                font.pixelSize: 15
+                leftPadding: 12
+                background: Rectangle { radius: 10; color: ink.inputBg; border.color: ink.accent }
+            }
+            ListView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                spacing: 6
+                model: {
+                    const q = tabSearchInput.text.trim().toLowerCase()
+                    return window.tabs.filter(t => t && (!q || t.caption.toLowerCase().includes(q) || t.address.toLowerCase().includes(q)))
+                }
+                delegate: Rectangle {
+                    required property var modelData
+                    width: ListView.view.width
+                    height: 52
+                    radius: 10
+                    color: tabSearchMouse.containsMouse ? ink.hover : ink.panel
+                    MouseArea {
+                        id: tabSearchMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            if (modelData.spaceName !== window.activeSpace)
+                                window.activeSpace = modelData.spaceName
+                            window.selectPage(modelData)
+                            tabSearchPopup.close()
+                        }
+                    }
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.margins: 10
+                        spacing: 10
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Label { text: modelData.caption; color: ink.text; font.pixelSize: 13; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
+                            Label { text: modelData.address || "Yeni sekme"; color: ink.muted; font.pixelSize: 11; elide: Text.ElideRight; Layout.fillWidth: true }
+                        }
+                        Label {
+                            text: modelData.spaceName
+                            color: ink.accent
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                        }
+                    }
+                }
+            }
         }
     }
 
