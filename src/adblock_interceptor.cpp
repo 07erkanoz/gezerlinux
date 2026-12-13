@@ -43,6 +43,7 @@ public:
         : QWebEngineUrlRequestInterceptor(parent) {}
 
     void interceptRequest(QWebEngineUrlRequestInfo &info) override {
+        applySiteQuirks(info);
         if (info.resourceType() == QWebEngineUrlRequestInfo::ResourceTypeMainFrame) {
             return;
         }
@@ -66,6 +67,39 @@ public:
     }
 
 private:
+    // Site uyumluluk kuralları: bazı siteler QtWebEngine tabanlı tarayıcıları adıyla reddeder.
+    // qutebrowser'ın varsayılan "site_specific_quirks" listesiyle aynı yaklaşım
+    // (qutebrowser/browser/webengine/webenginesettings.py, issue #5182). Kural sayfanın
+    // kendisine (first-party) göre uygulanır ki sayfanın bütün istekleri aynı kimliği taşısın.
+    struct SiteQuirk {
+        const char *host;       // tam alan adı ya da ".ornek.com" ile alt alanlar
+        const char *userAgent;
+    };
+    static constexpr const char *kFirefoxUa =
+        "Mozilla/5.0 (X11; Linux x86_64; rv:149.0) Gecko/20100101 Firefox/149.0";
+    static bool hostMatches(const QString &host, const char *rule) {
+        const QLatin1StringView r(rule);
+        if (r.startsWith(QLatin1Char('.')))
+            return host.endsWith(r) || host == r.mid(1);
+        return host == r;
+    }
+    static void applySiteQuirks(QWebEngineUrlRequestInfo &info) {
+        // Google hesabı girişi: "Bu tarayıcı veya uygulama güvenli olmayabilir" engeli.
+        static const SiteQuirk quirks[] = {
+            {"accounts.google.com", kFirefoxUa},
+        };
+        const bool mainFrame = info.resourceType() == QWebEngineUrlRequestInfo::ResourceTypeMainFrame;
+        const QString page = (mainFrame ? info.requestUrl() : info.firstPartyUrl()).host();
+        if (page.isEmpty())
+            return;
+        for (const SiteQuirk &q : quirks) {
+            if (hostMatches(page, q.host)) {
+                info.setHttpHeader(QByteArrayLiteral("User-Agent"), QByteArray(q.userAgent));
+                return;
+            }
+        }
+    }
+
     // Video / ses isteklerini indirme yöneticisine bildirir. Yalnız medya türündeki
     // istekler ve medya uzantılı adresler Rust tarafına geçer; diğerleri burada elenir.
     static void reportMedia(const QWebEngineUrlRequestInfo &info, const QUrl &request) {
