@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Dialogs
+import QtQuick.Effects
 import QtQuick.Layouts
 import QtWebEngine
 import LifeOS.Gezer
@@ -14,9 +15,41 @@ ApplicationWindow {
     minimumHeight: 560
     title: active && !active.home ? (active.caption + " — Gezer") : "Gezer"
     flags: Qt.Window | Qt.FramelessWindowHint
-    color: ink.canvas
+    // Normal pencerede köşeler yuvarlak; büyütülmüş ya da tam ekranken düz (ve maske maliyeti yok).
+    readonly property bool roundedFrame: visibility === Window.Windowed && !testing
+    readonly property int frameRadius: 12
+    color: roundedFrame ? "transparent" : ink.canvas
 
     Browser { id: browser }
+
+    Rectangle {
+        z: -1000
+        anchors.fill: parent
+        radius: window.roundedFrame ? window.frameRadius : 0
+        color: ink.canvas
+    }
+    Item {
+        id: frameMask
+        visible: false
+        width: window.width
+        height: window.height
+        layer.enabled: true
+        Rectangle { anchors.fill: parent; radius: window.frameRadius; color: "black"; antialiasing: true }
+    }
+    Component {
+        id: frameMaskEffect
+        MultiEffect {
+            maskEnabled: true
+            maskSource: frameMask
+            maskThresholdMin: 0.5
+            maskSpreadAtMin: 1.0
+        }
+    }
+    function applyFrameShape() {
+        contentItem.layer.effect = roundedFrame ? frameMaskEffect : null
+        contentItem.layer.enabled = roundedFrame
+    }
+    onRoundedFrameChanged: applyFrameShape()
     Theme { id: ink; dark: window.dark; focusLayout: window.focusLayout }
     readonly property alias appearancePalette: ink
 
@@ -299,6 +332,28 @@ ApplicationWindow {
             showToast(n ? "Akış'a gönderildi" : "Akış'a kaydedildi — cihaz eşleştirmek için Akış › Cihazlar")
         }
     }
+    // Öteki cihazda devam et: sekme seçilen cihaza "tab" olarak gider, orada açmak için kart çıkar.
+    readonly property var otherDevices: (flowState && flowState.linked && flowState.devices || []).filter(d => !d.me)
+    function sendTabToDevice(page, deviceId) {
+        if (!page || !page.address || page.incognito) return
+        const device = otherDevices.find(d => d.id === deviceId)
+        if (browser.flow_send(deviceId, "tab", page.caption, page.address, "")) {
+            refreshFlow()
+            showToast((device ? device.name : "Cihaz") + " cihazına gönderildi")
+        }
+    }
+    // Başka cihazdan gelen sekme
+    property var incomingTab: null
+    function announceIncoming() {
+        const fresh = (flowItems || []).filter(i => i.fromId && i.url && (i.kind === "tab" || i.kind === "link"))
+        if (!fresh.length) return
+        const newest = fresh.reduce((a, b) => (b.at > a.at ? b : a))
+        if (incomingTab && incomingTab.id === newest.id) return
+        incomingTab = newest
+        incomingHide.restart()
+    }
+    Timer { id: incomingHide; interval: 12000; onTriggered: if (incomingCard.hovered) restart(); else window.incomingTab = null }
+
     function sendPageToFlow(page, target) {
         if (!page || !page.address) return
         if (browser.flow_send(target || "*", "link", page.caption, page.address, "")) {
@@ -928,7 +983,6 @@ ApplicationWindow {
 
     function openBookmarks() {
         refreshBookmarks()
-        bookmarkSearch.clear()
         bookmarksDrawer.open()
     }
 
@@ -1423,6 +1477,7 @@ ApplicationWindow {
         saveNow()
     }
     Component.onCompleted: Qt.callLater(function() {
+        applyFrameShape()
         browser.watch_web_surface(window)
         normalProfile = normalProfileProto.instance()
         initProfile(normalProfile, true)
@@ -1436,9 +1491,10 @@ ApplicationWindow {
     // dağıtım için bir hafta pay bırakılır. Motor daha yeniyse onun sürümü kullanılır.
     property string engineChromium: ""
     function currentChromeMajor(engineMajor) {
-        const anchor = Date.UTC(2025, 8, 9)
+        // Ölçüm: 13.12.2026'da kararlı Chrome 159. Çevrimdışıyken buradan dört haftalık adımla tahmin edilir.
+        const anchor = Date.UTC(2026, 11, 13)
         const step = Math.floor((Date.now() - anchor) / (28 * 86400000))
-        return Math.max(engineMajor, 140 + Math.max(0, step))
+        return Math.max(engineMajor, 159 + Math.max(0, step))
     }
 
     function applyBrowserIdentity(prof) {
@@ -1450,11 +1506,13 @@ ApplicationWindow {
             const full = prof.httpUserAgent.match(/Chrome\/([\d.]+)/)
             engineChromium = full ? full[1] : m[1]
         }
-        const major = currentChromeMajor(parseInt(m[1]))
+        // Gerçek güncel sürüm (Google'ın sürüm listesinden, günlük); yoksa tahmin.
+        const real = browser.chrome_version()
+        const realMajor = real ? parseInt(real) : 0
+        const major = realMajor >= parseInt(m[1]) ? realMajor : currentChromeMajor(parseInt(m[1]))
         // Chrome'un azaltılmış UA'sı gibi: yalnız ana sürüm, gerisi sıfır.
         prof.httpUserAgent = ua.replace(/Chrome\/[\d.]+/, "Chrome/" + major + ".0.0.0")
-        // Sürüm 156 = derleme 8078; sonrası için sürüm başına ~27 derleme.
-        const full = major + ".0." + (8078 + (major - 156) * 27) + ".100"
+        const full = realMajor === major ? real : major + ".0." + (8154 + (major - 159) * 27) + ".100"
         const hints = prof.clientHints
         if (hints) {
             hints.fullVersion = full
@@ -1669,9 +1727,9 @@ ApplicationWindow {
             }
             const unread = browser.flow_take_unread()
             if (unread > 0) {
+                window.announceIncoming()
                 if (flowDrawer.opened) return
                 window.flowUnread += unread
-                window.showToast("Akış'a " + unread + " yeni paylaşım geldi")
             }
         }
     }
@@ -1971,6 +2029,81 @@ ApplicationWindow {
         }
     }
 
+    // Başka cihazdan gelen sekme: sağ altta, tıklayınca yeni sekmede açılır.
+    Rectangle {
+        id: incomingCard
+        z: 24
+        readonly property bool shown: !!window.incomingTab && !window.fullScreenPage
+        readonly property bool hovered: incomingMouse.containsMouse
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.rightMargin: 18
+        anchors.bottomMargin: shown ? 18 : -height - 10
+        opacity: shown ? 1 : 0
+        visible: opacity > 0.01
+        width: Math.min(incomingRow.implicitWidth + 28, 420)
+        height: 58
+        radius: 18
+        color: ink.focusChrome
+        border.color: hovered ? ink.accent : ink.focusBorder
+        scale: incomingMouse.pressed ? 0.97 : 1
+        Behavior on opacity { NumberAnimation { duration: 200 } }
+        Behavior on anchors.bottomMargin { NumberAnimation { duration: 280; easing.type: Easing.OutBack; easing.overshoot: 1.1 } }
+        Behavior on scale { NumberAnimation { duration: 110 } }
+        RowLayout {
+            id: incomingRow
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.left: parent.left
+            anchors.leftMargin: 14
+            spacing: 11
+            Rectangle {
+                implicitWidth: 32; implicitHeight: 32; radius: 10
+                color: ink.accentSoft
+                SiteIcon {
+                    anchors.centerIn: parent
+                    hostWindow: window
+                    address: window.incomingTab ? window.incomingTab.url : ""
+                    size: 18
+                }
+            }
+            ColumnLayout {
+                spacing: 1
+                Label {
+                    text: window.incomingTab ? (window.incomingTab.from || "Öteki cihaz") + " cihazından" : ""
+                    color: ink.muted; font.pixelSize: 11
+                }
+                Label {
+                    text: window.incomingTab ? (window.incomingTab.title || window.siteFor(window.incomingTab.url)) : ""
+                    color: ink.text; font.pixelSize: 13; font.weight: Font.Medium
+                    elide: Text.ElideRight; Layout.maximumWidth: 250
+                }
+            }
+            Rectangle {
+                implicitWidth: openLabel.implicitWidth + 22; implicitHeight: 28; radius: 14
+                color: incomingCard.hovered ? ink.accent : ink.accentSoft
+                Label {
+                    id: openLabel
+                    anchors.centerIn: parent
+                    text: "Aç"
+                    color: incomingCard.hovered ? "white" : ink.accent
+                    font.pixelSize: 12; font.weight: Font.DemiBold
+                }
+            }
+        }
+        MouseArea {
+            id: incomingMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+            onClicked: function(mouse) {
+                const item = window.incomingTab
+                window.incomingTab = null
+                if (item && mouse.button === Qt.LeftButton) window.addTab(item.url, true, false, false)
+            }
+        }
+    }
+
     // Odak düzeni: sayfa yüklenirken en üstte ince ilerleme çizgisi
     Rectangle {
         z: 22
@@ -2144,6 +2277,8 @@ ApplicationWindow {
                         onCloseOthersRequested: page => window.closeOtherTabs(page)
                         onReopenClosedRequested: window.reopenClosedTab()
                         onSplitWithRequested: page => window.splitWith(page)
+                        devices: window.otherDevices
+                        onSendToDeviceRequested: (page, id) => window.sendTabToDevice(page, id)
                         onReorderRequested: (fromIdx, toIdx) => window.reorderTabs(fromIdx, toIdx)
                         onDragSplitChanged: (page, active, gx) => {
                             window.draggingSplitPage = active ? page : null
@@ -2715,7 +2850,8 @@ ApplicationWindow {
         edge: Qt.RightEdge
         width: Math.min(520, window.width)
         height: window.height
-        background: Rectangle { color: ink.card; border.color: ink.border }
+        padding: 10
+        background: PanelSurface { ink: window.appearancePalette }
         DownloadsPanel { anchors.fill: parent; hostWindow: window; ink: window.appearancePalette }
     }
 
@@ -2725,7 +2861,8 @@ ApplicationWindow {
         edge: Qt.RightEdge
         width: Math.min(480, window.width)
         height: window.height
-        background: Rectangle { color: ink.card; border.color: ink.border }
+        padding: 10
+        background: PanelSurface { ink: window.appearancePalette }
         onOpened: { window.flowUnread = 0; window.refreshFlow() }
         FlowPanel { id: flowPanel; anchors.fill: parent; hostWindow: window; ink: window.appearancePalette }
     }
@@ -2914,7 +3051,8 @@ ApplicationWindow {
         edge: Qt.RightEdge
         width: Math.min(440, window.width)
         height: window.height
-        background: Rectangle { color: ink.card; border.color: ink.border }
+        padding: 10
+        background: PanelSurface { ink: window.appearancePalette }
 
         ColumnLayout {
             anchors.fill: parent
@@ -3253,98 +3391,17 @@ ApplicationWindow {
     Drawer {
         id: bookmarksDrawer
         edge: Qt.RightEdge
-        width: Math.min(420, window.width)
+        width: Math.min(440, window.width)
         height: window.height
-        background: Rectangle { color: ink.card; border.color: ink.border }
-        ColumnLayout {
+        padding: 10
+        background: PanelSurface { ink: window.appearancePalette }
+        onOpened: bookmarksPanel.reset()
+        BookmarksPanel {
+            id: bookmarksPanel
             anchors.fill: parent
-            anchors.margins: 18
-            spacing: 12
-            RowLayout {
-                Layout.fillWidth: true
-                Label { text: "★  Yer imleri"; color: ink.text; font.pixelSize: 19; font.weight: Font.DemiBold; Layout.fillWidth: true }
-                ControlButton {
-                    ink: ink
-                    text: "İçe aktar"
-                    hint: "Chrome, Brave, Edge, Opera, Vivaldi, Firefox… yer imlerini al"
-                    onClicked: window.openImport()
-                }
-                ControlButton { ink: ink; text: "×"; onClicked: bookmarksDrawer.close() }
-            }
-            Label { visible: window.bookmarksList.length === 0; text: "Henüz yer imi yok. Adres çubuğundaki ☆ simgesiyle (Ctrl+D) ekleyebilirsin."; color: ink.muted; wrapMode: Text.WordWrap; Layout.fillWidth: true }
-            TextField {
-                id: bookmarkSearch
-                visible: window.bookmarksList.length > 6
-                Layout.fillWidth: true
-                Layout.preferredHeight: 36
-                placeholderText: "Yer imlerinde ara…"
-                placeholderTextColor: ink.muted
-                color: ink.text
-                font.pixelSize: 14
-                leftPadding: 12
-                background: Rectangle { radius: 10; color: ink.inputBg; border.color: ink.border }
-            }
-            ListView {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                spacing: 8
-                clip: true
-                reuseItems: true
-                model: {
-                    const q = bookmarkSearch.text.trim().toLowerCase()
-                    if (!q) return window.bookmarksList
-                    return window.bookmarksList.filter(b => b.title.toLowerCase().includes(q) || b.url.toLowerCase().includes(q) ||
-                                                            (b.folder || "").toLowerCase().includes(q))
-                }
-                delegate: Rectangle {
-                    required property var modelData
-                    width: ListView.view.width
-                    height: 58
-                    radius: 11
-                    color: ink.panel
-                    border.color: ink.hairline
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 12
-                        anchors.rightMargin: 8
-                        spacing: 8
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 2
-                            MouseArea {
-                                Layout.fillWidth: true
-                                Layout.preferredHeight: 40
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: {
-                                    window.addTab(modelData.url, true, false, false)
-                                    bookmarksDrawer.close()
-                                }
-                                RowLayout {
-                                    anchors.fill: parent
-                                    spacing: 10
-                                    SiteIcon { hostWindow: window; address: modelData.url; size: 20 }
-                                    ColumnLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 2
-                                        Label { text: modelData.title; color: ink.text; font.pixelSize: 14; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
-                                        Label { text: (modelData.folder ? modelData.folder + " · " : "") + window.siteFor(modelData.url); color: ink.muted; font.pixelSize: 12; elide: Text.ElideRight; Layout.fillWidth: true }
-                                    }
-                                }
-                            }
-                        }
-                        ControlButton {
-                            ink: ink
-                            text: "🗑"
-                            dangerHover: true
-                            hint: "Yer imini sil"
-                            onClicked: {
-                                browser.bookmark_remove(modelData.url)
-                                window.refreshBookmarks()
-                            }
-                        }
-                    }
-                }
-            }
+            hostWindow: window
+            ink: window.appearancePalette
+            onCloseRequested: bookmarksDrawer.close()
         }
     }
 
@@ -3354,7 +3411,8 @@ ApplicationWindow {
         edge: Qt.RightEdge
         width: Math.min(440, window.width)
         height: window.height
-        background: Rectangle { color: ink.card; border.color: ink.border }
+        padding: 10
+        background: PanelSurface { ink: window.appearancePalette }
         ColumnLayout {
             anchors.fill: parent
             anchors.margins: 18
@@ -3431,7 +3489,8 @@ ApplicationWindow {
         edge: Qt.RightEdge
         width: Math.min(460, window.width)
         height: window.height
-        background: Rectangle { color: ink.card; border.color: ink.border }
+        padding: 10
+        background: PanelSurface { ink: window.appearancePalette }
         ColumnLayout {
             anchors.fill: parent
             anchors.margins: 18
@@ -3815,7 +3874,8 @@ ApplicationWindow {
         edge: Qt.RightEdge
         width: Math.min(420, window.width)
         height: window.height
-        background: Rectangle { color: ink.card; border.color: ink.border }
+        padding: 10
+        background: PanelSurface { ink: window.appearancePalette }
         ColumnLayout {
             anchors.fill: parent
             anchors.margins: 18

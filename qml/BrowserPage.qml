@@ -470,6 +470,21 @@ Item {
             text: "⇄  Sayfayı Akış'a gönder"
             onTriggered: page.hostWindow.sendPageToFlow(page, "*")
         }
+        Menu {
+            id: pageSendMenu
+            title: "📱  Cihazda aç"
+            enabled: !page.incognito && !page.home && page.hostWindow.otherDevices.length > 0
+            Instantiator {
+                model: page.hostWindow.otherDevices
+                delegate: MenuItem {
+                    required property var modelData
+                    text: modelData.name
+                    onTriggered: page.hostWindow.sendTabToDevice(page, modelData.id)
+                }
+                onObjectAdded: (index, object) => pageSendMenu.insertItem(index, object)
+                onObjectRemoved: (index, object) => pageSendMenu.removeItem(object)
+            }
+        }
         MenuItem {
             text: "📖  Okuma modu"
             onTriggered: page.toggleReaderMode()

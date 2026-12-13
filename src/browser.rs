@@ -38,6 +38,10 @@ mod ffi {
         type QQuickWindow;
 
         #[namespace = "GezerBridge"]
+        #[rust_name = "prepare_windows_cpp"]
+        fn prepareWindows();
+
+        #[namespace = "GezerBridge"]
         #[rust_name = "watch_web_surface_cpp"]
         unsafe fn watchWebSurface(window: *mut QQuickWindow);
 
@@ -221,6 +225,8 @@ mod ffi {
         #[qinvokable]
         fn initial_page(self: &Browser) -> QString;
         #[qinvokable]
+        fn chrome_version(self: &Browser) -> QString;
+        #[qinvokable]
         fn smoke_test(self: &Browser) -> bool;
         #[qinvokable]
         fn set_search_engine(self: &Browser, name: &QString);
@@ -327,6 +333,7 @@ mod ffi {
 
 pub(crate) fn initialize() {
     ffi::initialize();
+    ffi::prepare_windows_cpp();
 }
 
 #[derive(Default)]
@@ -1142,6 +1149,42 @@ impl ffi::Browser {
             }
             None => QString::from(""),
         }
+    }
+
+    /// Güncel kararlı Chrome sürümü ("159.0.8154.58"); bilinmiyorsa boş. Sitelere bildirilen kimlik bununla
+    /// güncel tutulur. Google'ın herkese açık sürüm listesinden günde en fazla bir kez arka planda okunur.
+    fn chrome_version(&self) -> QString {
+        let path = config_dir().map(|d| d.join("chrome-version"));
+        let cached = path.as_ref().and_then(|p| fs::read_to_string(p).ok()).unwrap_or_default();
+        let fresh = path
+            .as_ref()
+            .and_then(|p| fs::metadata(p).ok())
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age.as_secs() < 86_400);
+        if !fresh {
+            if let Some(path) = path {
+                std::thread::spawn(move || {
+                    const URL: &str = "https://versionhistory.googleapis.com/v1/chrome/platforms/linux/channels/stable/versions?pageSize=1";
+                    let version = ureq::AgentBuilder::new()
+                        .timeout(std::time::Duration::from_secs(10))
+                        .build()
+                        .get(URL)
+                        .call()
+                        .ok()
+                        .and_then(|r| r.into_string().ok())
+                        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                        .and_then(|v| v["versions"][0]["version"].as_str().map(str::to_owned))
+                        .filter(|v| v.split('.').count() == 4 && v.split('.').all(|p| p.parse::<u32>().is_ok()));
+                    if let Some(v) = version {
+                        let _ = fs::write(&path, v);
+                    }
+                });
+            }
+        }
+        let v = cached.trim();
+        let valid = v.split('.').count() == 4 && v.split('.').all(|p| p.parse::<u32>().is_ok());
+        QString::from(if valid { v } else { "" })
     }
 
     fn initial_page(&self) -> QString {

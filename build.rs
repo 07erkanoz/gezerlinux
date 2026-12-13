@@ -16,6 +16,8 @@ fn main() {
             "qml/SiteIcon.qml",
             "qml/DownloadsPanel.qml",
             "qml/FlowPanel.qml",
+            "qml/PanelSurface.qml",
+            "qml/BookmarksPanel.qml",
         ]),
     )
     .qt_module("Gui")

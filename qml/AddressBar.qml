@@ -14,6 +14,8 @@ RowLayout {
     property int extensionCount: 0
     property bool bookmarked: false
     property var suggestions: []
+    property int suggestIndex: -1      // ↑/↓ ile seçilen öneri
+    property string typedText: ""      // kullanıcının gerçekten yazdığı (satır içi tamamlama hariç)
     property int mediaCount: 0
     property int flowUnread: 0
     property var hostWindow: null
@@ -146,21 +148,48 @@ RowLayout {
                 rightPadding: 4
                 background: null
                 onAccepted: {
+                    const chosen = bar.suggestIndex >= 0 ? bar.suggestions[bar.suggestIndex] : null
                     suggestPopup.close()
-                    bar.navigateRequested(text)
+                    bar.navigateRequested(chosen ? chosen.url : text)
                     focus = false
                 }
                 onTextEdited: {
+                    const grew = text.length > bar.typedText.length && text.startsWith(bar.typedText)
+                    bar.typedText = text
+                    bar.suggestIndex = -1
                     bar.queryEdited(text)
+                    // Chrome gibi satır içi tamamlama: yalnız yazarken (silerken değil), imleç sondayken.
+                    const top = bar.suggestions.length ? bar.suggestions[0] : null
+                    if (grew && top && top.inline && cursorPosition === text.length &&
+                            top.inline.toLowerCase().startsWith(text.toLowerCase()) && top.inline.length > text.length) {
+                        const typed = text
+                        addressField.text = typed + top.inline.slice(typed.length)
+                        addressField.select(typed.length, addressField.text.length)
+                    }
                     if (text.trim().length > 0 && bar.suggestions.length > 0)
                         suggestPopup.open()
                     else
                         suggestPopup.close()
                 }
+                Keys.onPressed: function(event) {
+                    if (!suggestPopup.visible || !bar.suggestions.length) return
+                    if (event.key === Qt.Key_Down || event.key === Qt.Key_Up) {
+                        const n = bar.suggestions.length
+                        let i = bar.suggestIndex + (event.key === Qt.Key_Down ? 1 : -1)
+                        if (i < -1) i = n - 1
+                        if (i >= n) i = -1
+                        bar.suggestIndex = i
+                        addressField.text = i >= 0 ? bar.suggestions[i].url : bar.typedText
+                        addressField.cursorPosition = addressField.text.length
+                        event.accepted = true
+                    }
+                }
                 onActiveFocusChanged: {
-                    if (activeFocus)
+                    if (activeFocus) {
+                        bar.typedText = ""
+                        bar.suggestIndex = -1
                         selectAll()
-                    else
+                    } else
                         suggestPopup.close()
                 }
             }
@@ -258,13 +287,14 @@ RowLayout {
                     model: bar.suggestions
                     Button {
                         required property var modelData
+                        required property int index
                         Layout.fillWidth: true
                         Layout.preferredHeight: 38
                         flat: true
                         hoverEnabled: true
                         background: Rectangle {
                             radius: 9
-                            color: parent.hovered ? bar.ink.hover : "transparent"
+                            color: index === bar.suggestIndex ? bar.ink.accentSoft : parent.hovered ? bar.ink.hover : "transparent"
                         }
                         contentItem: RowLayout {
                             spacing: 10

@@ -237,6 +237,10 @@ void installGracefulQuit(QQuickWindow *window) {
 }
 }
 
+void prepareWindows() {
+    QQuickWindow::setDefaultAlphaBuffer(true);
+}
+
 void watchWebSurface(QQuickWindow *window) {
     if (window) {
         new WebSurfaceWatcher(window);

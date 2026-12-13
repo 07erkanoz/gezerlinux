@@ -149,6 +149,39 @@ pub struct Suggestion {
     pub kind: String, // "bookmark" | "history"
     pub title: String,
     pub url: String,
+    /// Adres çubuğunda satır içi tamamlanacak metin (yazılanla başlar); yoksa boş.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub inline: String,
+}
+
+/// "https://www.ornek.com.tr/a" → "ornek.com.tr/a"
+fn bare_address(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    rest.strip_prefix("www.").unwrap_or(rest)
+}
+
+/// Yazılanla eşleşme puanı; eşleşmiyorsa None. Sitenin adının başı en güçlü eşleşmedir.
+fn match_score(q: &str, url: &str, title: &str) -> Option<u32> {
+    let bare = bare_address(url).to_lowercase();
+    let full = url.to_lowercase();
+    let title = title.to_lowercase();
+    if bare.starts_with(q) || full.starts_with(q) {
+        return Some(1000);
+    }
+    let host = bare.split('/').next().unwrap_or("");
+    if host.split(['.', '-']).any(|part| part.starts_with(q)) {
+        return Some(700);
+    }
+    if title.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(q)) {
+        return Some(600);
+    }
+    if bare.contains(q) {
+        return Some(300);
+    }
+    if title.contains(q) {
+        return Some(250);
+    }
+    None
 }
 
 /// Android ↔ Linux iki taraflı eşitleme zarfı (yer imleri, alıntı/notlar, devam et).
@@ -560,33 +593,55 @@ impl LibraryStore {
         if q.is_empty() {
             return Vec::new();
         }
-        let mut out: Vec<Suggestion> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-
-        for b in self.list_bookmarks() {
-            if b.title.to_lowercase().contains(&q) || b.url.to_lowercase().contains(&q) {
-                if seen.insert(b.url.clone()) {
-                    out.push(Suggestion {
-                        kind: "bookmark".into(),
-                        title: b.title,
-                        url: b.url,
-                    });
+        let now = now_epoch();
+        // url → (puan, öneri)
+        let mut best: HashMap<String, (u32, Suggestion)> = HashMap::new();
+        let mut offer = |score: u32, kind: &str, title: &str, url: &str| {
+            let entry = best.entry(url.to_string()).or_insert((0, Suggestion {
+                kind: kind.into(),
+                title: title.into(),
+                url: url.into(),
+                inline: String::new(),
+            }));
+            if score > entry.0 {
+                entry.0 = score;
+                if kind == "bookmark" {
+                    entry.1.kind = "bookmark".into();
+                }
+                if !title.is_empty() && kind == "bookmark" {
+                    entry.1.title = title.into();
                 }
             }
-            if out.len() >= limit {
-                return out;
+        };
+        for b in self.list_bookmarks() {
+            if let Some(m) = match_score(&q, &b.url, &b.title) {
+                offer(m + 150, "bookmark", &b.title, &b.url);
             }
         }
-        for h in self.list_history(&q, limit * 2) {
-            if seen.insert(h.url.clone()) {
-                out.push(Suggestion {
-                    kind: "history".into(),
-                    title: h.title,
-                    url: h.url,
-                });
+        {
+            let history = self.history().lock().unwrap();
+            for h in &history.entries {
+                if let Some(m) = match_score(&q, &h.url, &h.title) {
+                    let age = now.saturating_sub(h.visited_at);
+                    let fresh = if age < 86_400 { 80 } else if age < 7 * 86_400 { 40 } else { 0 };
+                    // Kök sayfalar (ornek.com/) derin sayfalardan önce gelir.
+                    let root = if bare_address(&h.url).trim_end_matches('/').contains('/') { 0 } else { 60 };
+                    offer(m + h.visit_count.min(40) * 10 + fresh + root, "history", &h.title, &h.url);
+                }
             }
-            if out.len() >= limit {
-                break;
+        }
+        let mut out: Vec<(u32, Suggestion)> = best.into_values().collect();
+        out.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.url.len().cmp(&b.1.url.len())));
+        let mut out: Vec<Suggestion> = out.into_iter().take(limit).map(|(_, s)| s).collect();
+        // Satır içi tamamlama: en iyi öneri yazılanla başlıyorsa sitenin adına (ilk "/"ye) kadar tamamla.
+        if let Some(first) = out.first_mut() {
+            let bare = bare_address(&first.url);
+            if bare.to_lowercase().starts_with(&q) {
+                let host_end = bare.find('/').unwrap_or(bare.len());
+                let end = if q.len() >= host_end { bare.trim_end_matches('/').len() } else { host_end };
+                if end > q.len() && bare.is_char_boundary(end) {
+                    first.inline = bare[..end].to_string();
+                }
             }
         }
         out
@@ -659,6 +714,20 @@ mod tests {
             std::env::temp_dir().join(format!("gezer-lib-test-{}-{}", name, std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         LibraryStore::new(dir)
+    }
+
+    #[test]
+    fn suggestions_rank_site_prefix_and_complete_inline() {
+        let lib = temp_lib("suggest");
+        lib.record_visit("https://www.youtube.com/watch?v=1", "Müzik");
+        lib.record_visit("https://www.youtube.com/", "YouTube");
+        lib.record_visit("https://haber.ornek.tr/youtube-yeni", "YouTube'da yeni");
+        let s = lib.suggest("you", 5);
+        assert_eq!(s[0].url, "https://www.youtube.com/", "kök sayfa ve site başı önce");
+        assert_eq!(s[0].inline, "youtube.com");
+        assert_eq!(s.len(), 3);
+        assert!(lib.suggest("ornek", 5)[0].inline.starts_with("haber") == false);
+        assert_eq!(lib.suggest("haber.ornek.tr/y", 5)[0].inline, "haber.ornek.tr/youtube-yeni");
     }
 
     #[test]

@@ -9,6 +9,8 @@ Item {
     required property var activePage
     property bool showPreviews: true
     property var primaryPage: null
+    // Eşleşmiş öteki cihazlar: [{id, name, platform}]
+    property var devices: []
     property var secondaryPage: null
     property bool canReopenClosed: false
     property url logoUrl
@@ -21,6 +23,7 @@ Item {
     signal closeOthersRequested(var page)
     signal reopenClosedRequested()
     signal splitWithRequested(var page)
+    signal sendToDeviceRequested(var page, string deviceId)
     signal reorderRequested(int fromIndex, int toIndex)
     signal dragSplitChanged(var page, bool active, real globalX)
     signal dragSplitDropped(var page, real globalX)
@@ -417,6 +420,27 @@ Item {
                             text: "Yan yana aç"
                             enabled: tabItem.modelData !== root.primaryPage
                             onTriggered: root.splitWithRequested(tabItem.modelData)
+                        }
+                        Menu {
+                            id: sendMenu
+                            title: "Cihazda aç"
+                            enabled: root.devices.length > 0 && !!(tabItem.modelData && !tabItem.modelData.home && !tabItem.modelData.incognito)
+                            background: Rectangle {
+                                implicitWidth: 200
+                                radius: 12
+                                color: root.ink.card
+                                border.color: root.ink.border
+                            }
+                            Instantiator {
+                                model: root.devices
+                                delegate: MenuItem {
+                                    required property var modelData
+                                    text: (modelData.platform === "android" ? "📱  " : "💻  ") + modelData.name
+                                    onTriggered: root.sendToDeviceRequested(tabItem.modelData, modelData.id)
+                                }
+                                onObjectAdded: (index, object) => sendMenu.insertItem(index, object)
+                                onObjectRemoved: (index, object) => sendMenu.removeItem(object)
+                            }
                         }
                         MenuSeparator {}
                         MenuItem {
