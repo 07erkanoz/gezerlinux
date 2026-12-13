@@ -13,7 +13,8 @@ ApplicationWindow {
     height: 900
     minimumWidth: 860
     minimumHeight: 560
-    title: active && !active.home ? (active.caption + " — Gezer") : "Gezer"
+    // Wayland uzun başlıkları kabul etmez; bazı sayfaların başlığı yüzlerce karakter.
+    title: active && !active.home ? ((active.caption.length > 160 ? active.caption.slice(0, 157) + "…" : active.caption) + " — Gezer") : "Gezer"
     flags: Qt.Window | Qt.FramelessWindowHint
     // Normal pencerede köşeler yuvarlak; büyütülmüş ya da tam ekranken düz (ve maske maliyeti yok).
     readonly property bool roundedFrame: visibility === Window.Windowed && !testing
@@ -147,8 +148,12 @@ ApplicationWindow {
         const _v = faviconVersion
         if (!address || !/^https?:/.test(address)) return ""
         const src = browser.favicon_for(address)
-        if (!src && !faviconPoll.running) faviconPoll.start()
+        // Bağlama içinde zamanlayıcının durumu okunup değiştirilirse bağlama döngüsü olur; sonraya bırakılır.
+        if (!src) Qt.callLater(startFaviconPoll)
         return src
+    }
+    function startFaviconPoll() {
+        if (!faviconPoll.running) faviconPoll.start()
     }
 
     function openSettings(section) {
@@ -1648,58 +1653,16 @@ ApplicationWindow {
         restoreSession()
     })
 
-    // Gezer'in motoru (Qt WebEngine) Chromium'un eski bir ana sürümüne dayanır ama güvenlik
-    // yamaları güncel Chrome'dan geri taşınır. Google gibi siteler eski sürümü "tanımadığı
-    // tarayıcı" sayıp doğrulama kodu ister; bu yüzden güncel Chromium kimliği bildirilir.
-    // Chrome her 4 haftada bir ana sürüm çıkarır: 140 kararlı sürümü 2 Eylül 2025'te çıktı,
-    // dağıtım için bir hafta pay bırakılır. Motor daha yeniyse onun sürümü kullanılır.
+    // Kimlik dürüst tutulur: motor hangi Chromium ise o bildirilir, yalnız "QtWebEngine/x" atılır.
+    // Daha yeni bir Chrome sürümü göstermek işe yaramaz: Sec-CH-UA başlığı (kapatılamaz) gerçek
+    // sürümü söyler ve Google gibi siteler bu uyumsuzluğu "güvenli olmayan tarayıcı" sayar.
     property string engineChromium: ""
-    function currentChromeMajor(engineMajor) {
-        // Ölçüm: 13.12.2026'da kararlı Chrome 159. Çevrimdışıyken buradan dört haftalık adımla tahmin edilir.
-        const anchor = Date.UTC(2026, 11, 13)
-        const step = Math.floor((Date.now() - anchor) / (28 * 86400000))
-        return Math.max(engineMajor, 159 + Math.max(0, step))
-    }
-
-    // Güncel Firefox kimliği (src/adblock_interceptor.cpp firefoxUa() ile aynı hesap)
-    function firefoxUserAgent() {
-        const days = Math.floor((Date.now() - Date.UTC(2025, 11, 9)) / 86400000)
-        const major = 146 + Math.floor(Math.max(0, days) / 28)
-        return "Mozilla/5.0 (X11; Linux x86_64; rv:" + major + ".0) Gecko/20100101 Firefox/" + major + ".0"
-    }
-    function siteQuirkScript() {
-        return "(() => {\n" +
-            "if (!/(^|\\.)accounts\\.google\\.com$/.test(location.hostname)) return;\n" +
-            "const ua = " + JSON.stringify(firefoxUserAgent()) + ";\n" +
-            "const N = Navigator.prototype;\n" +
-            "const def = (k, v) => { try { Object.defineProperty(N, k, { get: () => v, configurable: true, enumerable: true }); } catch (e) {} };\n" +
-            "def('userAgent', ua); def('appVersion', '5.0 (X11)'); def('platform', 'Linux x86_64');\n" +
-            "def('vendor', ''); def('oscpu', 'Linux x86_64'); def('productSub', '20100101');\n" +
-            "def('userAgentData', undefined);\n" +
-            "})();"
-    }
-
     function applyBrowserIdentity(prof) {
-        // "QtWebEngine/x" ifadesi bazı sitelerin (Google girişi gibi) tarayıcıyı reddetmesine yol açar.
-        let ua = prof.httpUserAgent.replace(/\s*QtWebEngine\/[\d.]+/, "")
-        const m = ua.match(/Chrome\/(\d+)[\d.]*/)
-        if (!m) { prof.httpUserAgent = ua; return }
-        if (!engineChromium) {
-            const full = prof.httpUserAgent.match(/Chrome\/([\d.]+)/)
-            engineChromium = full ? full[1] : m[1]
-        }
-        // Gerçek güncel sürüm (Google'ın sürüm listesinden, günlük); yoksa tahmin.
-        const real = browser.chrome_version()
-        const realMajor = real ? parseInt(real) : 0
-        const major = realMajor >= parseInt(m[1]) ? realMajor : currentChromeMajor(parseInt(m[1]))
-        // Chrome'un azaltılmış UA'sı gibi: yalnız ana sürüm, gerisi sıfır.
-        prof.httpUserAgent = ua.replace(/Chrome\/[\d.]+/, "Chrome/" + major + ".0.0.0")
-        const full = realMajor === major ? real : major + ".0." + (8154 + (major - 159) * 27) + ".100"
-        const hints = prof.clientHints
-        if (hints) {
-            hints.fullVersion = full
-            hints.fullVersionList = { "Chromium": full, "Not=A?Brand": "24.0.0.0" }
-        }
+        const stock = prof.httpUserAgent
+        const m = /Chrome\/([\d.]+)/.exec(stock)
+        if (!engineChromium && m)
+            engineChromium = (prof.clientHints && prof.clientHints.fullVersion) || m[1]
+        prof.httpUserAgent = stock.replace(/\s*QtWebEngine\/[\d.]+/, "")
     }
 
     function initProfile(prof, siteIntegration) {
@@ -1723,16 +1686,6 @@ ApplicationWindow {
             fillScript.runsOnSubFrames = false
             fillScript.sourceCode = browser.autofill_script()
             prof.userScripts.insert(fillScript)
-
-            // Site uyumluluk kuralları (C++ istek yakalayıcıdaki listeyle aynı): sayfa içi
-            // JavaScript de başlıktakiyle aynı kimliği görsün.
-            const quirkScript = WebEngine.script()
-            quirkScript.name = "gezer-site-quirks"
-            quirkScript.injectionPoint = WebEngineScript.DocumentCreation
-            quirkScript.worldId = WebEngineScript.MainWorld
-            quirkScript.runsOnSubFrames = true
-            quirkScript.sourceCode = siteQuirkScript()
-            prof.userScripts.insert(quirkScript)
 
             const avukatosScript = WebEngine.script()
             avukatosScript.name = "gezer-avukatos-bridge"

@@ -71,7 +71,7 @@ private:
     // Site uyumluluk kuralları: bazı siteler QtWebEngine tabanlı tarayıcıları adıyla reddeder.
     // qutebrowser'ın varsayılan "site_specific_quirks" listesiyle aynı yaklaşım
     // (qutebrowser/browser/webengine/webenginesettings.py, issue #5182). Kural sayfanın
-    // kendisine (first-party) göre uygulanır ki sayfanın bütün istekleri aynı kimliği taşısın.
+    // isteğin gittiği adrese göre uygulanır.
     struct SiteQuirk {
         const char *host;       // tam alan adı ya da ".ornek.com" ile alt alanlar
         bool firefox;           // Firefox kimliği
@@ -97,8 +97,9 @@ private:
         static const SiteQuirk quirks[] = {
             {"accounts.google.com", true},
         };
-        const bool mainFrame = info.resourceType() == QWebEngineUrlRequestInfo::ResourceTypeMainFrame;
-        const QString page = (mainFrame ? info.requestUrl() : info.firstPartyUrl()).host();
+        // qutebrowser gibi yalnız hedefi bu alan olan isteklerde: sayfanın diğer sunuculara
+        // giden istekleri ve sayfa içi JavaScript motorun gerçek kimliğini taşır.
+        const QString page = info.requestUrl().host();
         if (page.isEmpty())
             return;
         for (const SiteQuirk &q : quirks) {

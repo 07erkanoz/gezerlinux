@@ -1,6 +1,8 @@
 (() => {
     if (window.__gezerAutofillInstalled) return;
     if (window !== window.top || !["https:", "http:"].includes(location.protocol)) return;
+    // Google hesap girişi kendi alanlarını izler; araya girmeyelim.
+    if (/^accounts\.google\.com\.?$/i.test(location.hostname)) return;
     window.__gezerAutofillInstalled = true;
 
     let receiver = null;

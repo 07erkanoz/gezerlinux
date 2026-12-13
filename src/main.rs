@@ -27,6 +27,8 @@ fn configure_chromium() {
         "--enable-zero-copy",
         // Donanım video çözme (VA-API): video izlerken işlemci yükü düşer.
         "--enable-features=VaapiVideoDecodeLinuxGL,VaapiVideoDecoder,BackForwardCache",
+        // Otomasyon izi bırakmasın (navigator.webdriver): Google girişi bunu robot sayar.
+        "--disable-blink-features=AutomationControlled",
     ];
     if env::var_os("GEZER_SAFE_GPU").is_some() {
         flags.retain(|f| !f.contains("gpu") && !f.contains("zero-copy") && !f.contains("Vaapi"));

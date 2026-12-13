@@ -23,6 +23,18 @@ Menu {
         NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 80 }
     }
 
+    // Satırlar Column'da: gizli satırlar yer kaplamaz ve görünürlük değişince yerleşim hemen
+    // yenilenir. Varsayılan ListView gizlenip açılan satırlarda yazıları üst üste bindiriyordu.
+    contentItem: Column {
+        implicitWidth: {
+            let w = 0
+            for (let i = 0; i < children.length; i++)
+                if (children[i].visible) w = Math.max(w, children[i].implicitWidth)
+            return w
+        }
+        Repeater { model: menu.contentModel }
+    }
+
     // Alt menü satırını gizle/göster (görünmeyen satır yer kaplamaz)
     function showSubMenu(sub, shown) {
         for (let i = 0; i < count; i++) {

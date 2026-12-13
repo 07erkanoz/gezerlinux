@@ -181,7 +181,9 @@ Item {
             sourceComponent: WebEngineView {
                 id: webView
                 profile: page.webProfile
-                url: page.address
+                // Adres bağlama ile değil bir kez verilir: "url: page.address" bağlaması geri/ileri
+                // gidince adresi yeni bir gezinme olarak yeniden açıp ileri geçmişini siliyordu.
+                Component.onCompleted: if (page.address) url = page.address
                 backgroundColor: page.ink.canvas
                 settings.pluginsEnabled: true
                 settings.pdfViewerEnabled: true
@@ -389,13 +391,16 @@ Item {
         readonly property string shortText: selectedText.length > 28 ? selectedText.slice(0, 26).trim() + "…" : selectedText
 
         // ── Sayfa gezinme: üstte tek sıra simge ─────────────────────────────
-        MenuItem {
+        // Düz Item: MenuItem içinde "enabled: false" düğmeleri de kapatıyordu (ileri/geri çalışmıyordu).
+        Item {
             id: navRow
             visible: pageContextMenu.pageOnly
-            height: visible ? 40 : 0
-            enabled: false
-            background: null
-            contentItem: Row {
+            implicitWidth: navButtons.implicitWidth + 8
+            implicitHeight: visible ? 40 : 0
+            height: implicitHeight
+            Row {
+                id: navButtons
+                anchors.centerIn: parent
                 spacing: 4
                 Repeater {
                     model: [
