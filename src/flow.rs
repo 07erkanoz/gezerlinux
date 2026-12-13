@@ -616,6 +616,8 @@ impl Flow {
             f.lib_hash = 0;
             f.tabs_hash = 0;
             f.item_seq = 0;
+            f.vault_ver = 0;
+            f.vault_hash = 0;
             f.blob_vers.clear();
             f.remote_tabs.clear();
             f.devices.clear();

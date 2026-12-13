@@ -25,14 +25,19 @@ Menu {
 
     // Satırlar Column'da: gizli satırlar yer kaplamaz ve görünürlük değişince yerleşim hemen
     // yenilenir. Varsayılan ListView gizlenip açılan satırlarda yazıları üst üste bindiriyordu.
-    contentItem: Column {
+    contentItem: Item {
         implicitWidth: {
             let w = 0
-            for (let i = 0; i < children.length; i++)
-                if (children[i].visible) w = Math.max(w, children[i].implicitWidth)
+            for (let i = 0; i < rows.children.length; i++)
+                if (rows.children[i].visible) w = Math.max(w, rows.children[i].implicitWidth)
             return w
         }
-        Repeater { model: menu.contentModel }
+        implicitHeight: rows.implicitHeight
+        Column {
+            id: rows
+            width: parent.width
+            Repeater { model: menu.contentModel }
+        }
     }
 
     // Alt menü satırını gizle/göster (görünmeyen satır yer kaplamaz)
