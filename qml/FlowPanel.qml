@@ -102,7 +102,7 @@ Item {
             visible: !!(panel.state && panel.state.error)
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
-            text: panel.state ? panel.state.error : ""
+            text: (panel.state && panel.state.error) || ""
             color: panel.ink.danger
             font.pixelSize: 12
         }
@@ -433,7 +433,7 @@ Item {
                     Label { text: "Cihaz adı"; color: panel.ink.muted; font.pixelSize: 12 }
                     TextField {
                         Layout.fillWidth: true
-                        text: panel.state ? panel.state.deviceName : ""
+                        text: (panel.state && panel.state.deviceName) || ""
                         color: panel.ink.text
                         font.pixelSize: 13
                         background: Rectangle { radius: 8; color: panel.ink.inputBg; border.color: panel.ink.border }
@@ -526,7 +526,7 @@ Item {
                     Label { text: "Sunucu"; color: panel.ink.muted; font.pixelSize: 12 }
                     TextField {
                         Layout.fillWidth: true
-                        text: panel.state ? panel.state.server : ""
+                        text: (panel.state && panel.state.server) || ""
                         color: panel.ink.text
                         font.pixelSize: 12
                         background: Rectangle { radius: 8; color: panel.ink.inputBg; border.color: panel.ink.border }

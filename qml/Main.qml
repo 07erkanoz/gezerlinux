@@ -3301,8 +3301,8 @@ ApplicationWindow {
         modal: true
         standardButtons: Dialog.Yes | Dialog.Cancel
         background: Rectangle { color: ink.card; radius: 14; border.color: ink.border }
+        width: 400
         contentItem: Label {
-            width: 320
             wrapMode: Text.WordWrap
             color: ink.text
             text: "“" + folderDeleteDialog.path.split("/").pop() + "” klasörü" +

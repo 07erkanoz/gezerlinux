@@ -397,7 +397,6 @@ Item {
 
                     GMenu {
                         id: tabMenu
-                        ink: root.ink
                         readonly property var page: tabItem.modelData
                         readonly property bool web: !!(page && !page.home)
                         GMenuItem {
@@ -433,7 +432,6 @@ Item {
                         GMenu {
                             id: sendMenu
                             title: "Cihazda aç"
-                            ink: root.ink
                             enabled: root.devices.length > 0 && tabMenu.web && !tabMenu.page.incognito
                             Instantiator {
                                 model: root.devices
