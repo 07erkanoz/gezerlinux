@@ -165,7 +165,71 @@ ScrollView {
                             chosen: settingsPage.hostWindow.themeMode === modelData.value
                             onClicked: {
                                 settingsPage.hostWindow.themeMode = modelData.value
-                                settingsPage.hostWindow.queueSave()
+                                settingsPage.hostWindow.savePreferenceNow()
+                            }
+                        }
+                    }
+                }
+
+                Label {
+                    text: "Sade temalar — düz renk, göz yormaz"
+                    color: settingsPage.ink.muted
+                    font.pixelSize: 12
+                }
+
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: 3
+                    columnSpacing: 10
+                    rowSpacing: 10
+                    Repeater {
+                        model: settingsPage.hostWindow.plainThemes
+                        Button {
+                            id: toneSample
+                            required property var modelData
+                            readonly property bool selected: settingsPage.hostWindow.themeMode === modelData.value
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 58
+                            padding: 3
+                            hoverEnabled: true
+                            Accessible.name: modelData.label
+                            onClicked: {
+                                settingsPage.hostWindow.themeMode = modelData.value
+                                settingsPage.hostWindow.savePreferenceNow()
+                            }
+                            background: Rectangle {
+                                radius: 11
+                                color: toneSample.hovered ? settingsPage.ink.hover : "transparent"
+                                border.color: toneSample.selected ? settingsPage.ink.accent : settingsPage.ink.hairline
+                                border.width: toneSample.selected ? 2 : 1
+                            }
+                            contentItem: Rectangle {
+                                radius: 8
+                                color: toneSample.modelData.bg
+                                border.color: toneSample.modelData.dark ? "#33ffffff" : "#1a000000"
+                                clip: true
+                                // Sekme şeridi + etkin sekme önizlemesi
+                                Rectangle {
+                                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 1 }
+                                    height: 15; radius: 7
+                                    color: toneSample.modelData.strip
+                                    Rectangle {
+                                        x: 8; y: 4; width: 34; height: 11; radius: 4
+                                        color: toneSample.modelData.bg
+                                    }
+                                }
+                                Rectangle {
+                                    anchors { right: parent.right; bottom: parent.bottom; margins: 7 }
+                                    width: 10; height: 10; radius: 5
+                                    color: toneSample.modelData.accent
+                                }
+                                Label {
+                                    anchors { left: parent.left; bottom: parent.bottom; margins: 6 }
+                                    text: toneSample.modelData.label
+                                    color: toneSample.modelData.dark ? "#e6e6e6" : "#202428"
+                                    font.pixelSize: 12
+                                    font.weight: Font.DemiBold
+                                }
                             }
                         }
                     }
@@ -174,6 +238,14 @@ ScrollView {
                 Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: settingsPage.ink.hairline }
 
                 Label { text: "Arka plan"; color: settingsPage.ink.text; font.pixelSize: 13; font.weight: Font.Medium }
+                Label {
+                    visible: !!settingsPage.hostWindow.themeTone
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: "Sade temada arka plan düz renktir. Arka plan seçmek için Sistem, Açık ya da Koyu temaya geç."
+                    color: settingsPage.ink.muted
+                    font.pixelSize: 12
+                }
 
                 GridLayout {
                     Layout.fillWidth: true
@@ -310,6 +382,43 @@ ScrollView {
                 text: "Saat, tarih ve selamlama"
                 checked: settingsPage.hostWindow.homeClock
                 onToggled: { settingsPage.hostWindow.homeClock = checked; settingsPage.hostWindow.queueSave() }
+            }
+            Label {
+                Layout.topMargin: 6
+                text: "Ana sayfada göster"
+                color: settingsPage.ink.text; font.pixelSize: 13; font.weight: Font.Medium
+            }
+            Toggle {
+                text: "Diğer cihazlarda kaldığın yer"
+                checked: settingsPage.hostWindow.homeSections["continue"] !== false
+                onToggled: settingsPage.hostWindow.setHomeSection("continue", checked)
+            }
+            Toggle {
+                text: "Açık sekmeler"
+                checked: settingsPage.hostWindow.homeSections.tabs !== false
+                onToggled: settingsPage.hostWindow.setHomeSection("tabs", checked)
+            }
+            Toggle {
+                text: "Yer imleri"
+                checked: settingsPage.hostWindow.homeSections.bookmarks !== false
+                onToggled: settingsPage.hostWindow.setHomeSection("bookmarks", checked)
+            }
+            Toggle {
+                text: "Kayıtlı yan yana düzenler"
+                checked: settingsPage.hostWindow.homeSections.layouts !== false
+                onToggled: settingsPage.hostWindow.setHomeSection("layouts", checked)
+            }
+            Toggle {
+                text: "Açık sekmelerimi eşleşmiş cihazlarımla paylaş (onlarda \"kaldığın yer\" olarak görünür)"
+                checked: settingsPage.hostWindow.shareTabs
+                onToggled: { settingsPage.hostWindow.shareTabs = checked; settingsPage.hostWindow.saveNow() }
+            }
+            ControlButton {
+                ink: settingsPage.ink
+                visible: settingsPage.hostWindow.hiddenContinue.length > 0
+                iconName: "retry"
+                text: "Gizlenen \"kaldığın yer\" sekmelerini geri getir"
+                onClicked: { settingsPage.hostWindow.hiddenContinue = []; settingsPage.hostWindow.queueSave() }
             }
             ControlButton {
                 ink: settingsPage.ink

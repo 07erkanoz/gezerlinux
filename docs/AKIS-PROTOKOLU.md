@@ -23,6 +23,7 @@ gitmez. Sunucu yalnız şifreli bloklar, sürüm numaraları ve cihaz kimlikleri
 | --- | --- |
 | `name` | cihaz adı (UTF-8 düz metin) |
 | `lib` | yer imleri ve notlar (`SyncBundle` JSON) |
+| `vault` | şifre kasası (`VaultSync` JSON) |
 | `tabs-<cihaz>` | o cihazın açık sekmeleri |
 | `item` | tek bir Akış paylaşımı |
 
@@ -68,7 +69,7 @@ Diğer kurallar:
 - `name` alanı `name` kapsamında şifreli metindir.
 - `platform` değeri `linux` ya da `android` olur.
 - `group`: istemci 16 rastgele bayttan üretir (onaltılık).
-- `key` alanı yalnız `lib` ya da `tabs-<cihaz>` olabilir. Sekme bloğunu yalnız sahibi
+- `key` alanı yalnız `lib`, `vault` ya da `tabs-<cihaz>` olabilir. `vault`, `lib` gibi sürüm denetimlidir. Sekme bloğunu yalnız sahibi
   yazar ve onda sürüm denetlenmez (`base: -1`).
 - `target` boşsa paylaşım herkese gider. Bir cihaz kimliği verilirse yalnız o cihaz görür.
 
@@ -86,6 +87,21 @@ Sınırlar:
 | Etkinlik | bir yıl hiç görülmeyen halka silinir |
 
 ## Veri biçimleri (şifre çözülmüş)
+
+**`vault`**: `VaultSync`. Anahtar (origin, username); origin `şema://alan[:port]`.
+Uzak `updatedAt` yerelden büyükse uzak kazanır, eşitse yerel kalır. Silme mezar taşıdır
+(`deleted: true`, `password: ""`). `neverSave` birleşimdir. Kasa boşsa ve sunucuda blok yoksa yazılmaz.
+Sunucu eski sürümse (`vault` anahtarını 400 ile reddederse) istemci bu adımı atlar, turu düşürmez.
+
+```json
+{"version":1,
+ "entries":[{"origin":"https://www.amazon.com.tr","username":"ali@ornek.com","password":"…",
+             "autoLogin":false,"updatedAt":1765600000,"deleted":false}],
+ "neverSave":["https://banka.example"]}
+```
+
+Yer imlerinde isteğe bağlı `pos` (ondalık; 0 ise yazılmaz): klasör içi sıra `pos` artan, sonra `updatedAt` azalan.
+İstemciler tanımadıkları alanları korur.
 
 **`lib`**: `SyncBundle`. Kayıtlar silinmez, `deleted: true` olarak işaretlenir.
 

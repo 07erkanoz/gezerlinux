@@ -10,33 +10,53 @@ Item {
     required property var ink
     readonly property var all: hostWindow.bookmarksList || []
     property string folder: ""          // açık klasörün yolu; "" = en üst
+    property string startFolder: ""     // çubuktaki klasörden açılınca oradan başla
     readonly property string query: search.text.trim().toLowerCase()
 
     signal closeRequested()
 
     function reset() {
-        folder = ""
+        folder = startFolder
+        startFolder = ""
         search.clear()
         search.forceActiveFocus()
     }
 
     function parts(path) { return path ? path.split("/") : [] }
 
-    // Açık klasörün doğrudan alt klasörleri: [{name, path, count}]
+    // Açık klasörün doğrudan alt klasörleri: [{name, path, count}] (boş açılmış klasörler dahil)
     readonly property var subfolders: {
-        const depth = parts(folder).length
         const prefix = folder ? folder + "/" : ""
-        const map = {}
-        for (const b of all) {
-            const f = b.folder || ""
-            if (!f || (prefix && !f.startsWith(prefix)) || f === folder) continue
-            const name = parts(f)[depth]
-            if (!name) continue
-            const path = prefix + name
-            map[path] = map[path] || { name: name, path: path, count: 0 }
-            map[path].count++
+        const out = []
+        for (const f of hostWindow.bookmarkFolderList) {
+            if (!f.startsWith(prefix) || f === folder || f.slice(prefix.length).indexOf("/") >= 0) continue
+            const count = all.filter(b => (b.folder || "") === f || (b.folder || "").startsWith(f + "/")).length
+            out.push({ name: f.slice(prefix.length), path: f, count: count })
         }
-        return Object.values(map).sort((a, b) => a.name.localeCompare(b.name, "tr"))
+        return out.sort((a, b) => a.name.localeCompare(b.name, "tr"))
+    }
+    readonly property int folderRows: query ? 0 : subfolders.length
+    // Sürükleyerek sıralama / klasöre bırakma
+    property int dragRow: -1
+    property int dropRow: -1
+    property real dragShift: 0
+    function finishDrag() {
+        const from = dragRow, to = dropRow
+        dragRow = -1; dropRow = -1; dragShift = 0
+        if (from < 0 || to < 0 || from === to || query) return
+        const moving = rows[from]
+        const target = rows[to]
+        if (!moving || moving.kind !== "bookmark" || !target) return
+        if (target.kind === "folder") {
+            hostWindow.updateBookmark(moving.item.url, "", target.item.path)
+            hostWindow.showToast("“" + target.item.name + "” klasörüne taşındı")
+            return
+        }
+        const urls = rows.filter(r => r.kind === "bookmark").map(r => r.item.url)
+        const a = from - folderRows, b = to - folderRows
+        const moved = urls.splice(a, 1)[0]
+        urls.splice(b, 0, moved)
+        hostWindow.reorderBookmarks(folder, urls)
     }
 
     readonly property var rows: {
@@ -85,6 +105,12 @@ Item {
                     text: panel.all.length ? panel.all.length + " yer imi" : "Henüz yer imi yok"
                     color: panel.ink.muted; font.pixelSize: 11
                 }
+            }
+            ControlButton {
+                ink: panel.ink
+                iconName: "folder"
+                hint: panel.folder ? "Bu klasörde yeni klasör" : "Yeni klasör"
+                onClicked: panel.hostWindow.newBookmarkFolder(panel.folder)
             }
             ControlButton {
                 ink: panel.ink
@@ -173,6 +199,15 @@ Item {
             }
         }
 
+        Label {
+            visible: !panel.query && panel.rows.length > 1
+            Layout.fillWidth: true
+            text: "Sürükleyerek sırala ya da bir klasörün üstüne bırak · sağ tık: düzenle"
+            color: panel.ink.subtle
+            font.pixelSize: 11
+            elide: Text.ElideRight
+        }
+
         // Boş durum
         ColumnLayout {
             visible: panel.rows.length === 0
@@ -185,6 +220,7 @@ Item {
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.WordWrap
                 text: panel.query ? "“" + search.text + "” için yer imi bulunamadı"
+                                  : panel.folder ? "Bu klasör boş. Bir yer imini sağ tıklayıp “Düzenle” ile buraya taşıyabilirsin."
                                   : "Adres çubuğundaki ☆ ya da Ctrl+D ile ekleyebilir, öteki tarayıcılardan içe aktarabilirsin."
                 color: panel.ink.muted
                 font.pixelSize: 13
@@ -199,6 +235,7 @@ Item {
             clip: true
             spacing: 2
             reuseItems: true
+            interactive: panel.dragRow < 0
             boundsBehavior: Flickable.StopAtBounds
             model: panel.rows
             currentIndex: -1
@@ -218,22 +255,91 @@ Item {
                 required property int index
                 readonly property bool isFolder: modelData.kind === "folder"
                 readonly property var item: modelData.item
+                readonly property bool dragging: panel.dragRow === index
+                readonly property bool dropTarget: panel.dragRow >= 0 && panel.dropRow === index && !dragging
                 width: ListView.view.width
                 height: 46
                 radius: 12
+                z: dragging ? 10 : 0
+                transform: Translate { y: row.dragging ? panel.dragShift : 0 }
                 HoverHandler { id: rowHover }
-                color: rowHover.hovered || (ListView.isCurrentItem && list.activeFocus) ? panel.ink.hover : "transparent"
+                color: dragging ? panel.ink.card
+                       : dropTarget && isFolder ? panel.ink.accentSoft
+                       : rowHover.hovered || (ListView.isCurrentItem && list.activeFocus) ? panel.ink.hover : "transparent"
+                border.color: dragging || (dropTarget && isFolder) ? panel.ink.accent : "transparent"
                 Behavior on color { ColorAnimation { duration: 90 } }
+                // Sıralamada bırakılacak yer
+                Rectangle {
+                    visible: row.dropTarget && !row.isFolder
+                    anchors { left: parent.left; right: parent.right; leftMargin: 10; rightMargin: 10 }
+                    y: panel.dropRow < panel.dragRow ? -2 : parent.height
+                    height: 2; radius: 1
+                    color: panel.ink.accent
+                }
 
                 MouseArea {
                     id: rowMouse
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+                    acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
                     onClicked: function(mouse) {
-                        if (row.isFolder) panel.folder = row.item.path
+                        if (mouse.button === Qt.RightButton) rowMenu.popup()
+                        else if (row.isFolder) panel.folder = row.item.path
                         else panel.openBookmark(row.item, mouse.button === Qt.MiddleButton)
+                    }
+                }
+                DragHandler {
+                    enabled: !row.isFolder && !panel.query
+                    target: null
+                    xAxis.enabled: false
+                    dragThreshold: 6
+                    onActiveChanged: {
+                        if (active) { panel.dragRow = row.index; panel.dropRow = row.index; panel.dragShift = 0 }
+                        else panel.finishDrag()
+                    }
+                    onTranslationChanged: {
+                        if (!active) return
+                        panel.dragShift = translation.y
+                        const center = row.y + row.height / 2 + translation.y
+                        const step = row.height + list.spacing
+                        panel.dropRow = Math.max(0, Math.min(panel.rows.length - 1, Math.floor(center / step)))
+                    }
+                }
+                GMenu {
+                    id: rowMenu
+                    GMenuItem {
+                        visible: !row.isFolder; height: visible ? implicitHeight : 0
+                        iconName: "plus"
+                        text: "Yeni sekmede aç"; onTriggered: panel.openBookmark(row.item, false)
+                    }
+                    GMenuItem {
+                        visible: !row.isFolder; height: visible ? implicitHeight : 0
+                        iconName: "plus"
+                        text: "Arka planda aç"; onTriggered: panel.openBookmark(row.item, true)
+                    }
+                    GMenuItem {
+                        visible: row.isFolder; height: visible ? implicitHeight : 0
+                        iconName: "forward"
+                        text: "Aç"; onTriggered: panel.folder = row.item.path
+                    }
+                    GMenuSeparator {}
+                    GMenuItem {
+                        iconName: "note"
+                        text: row.isFolder ? "Yeniden adlandır / taşı…" : "Düzenle / klasöre taşı…"
+                        onTriggered: row.isFolder ? panel.hostWindow.editBookmarkFolder(row.item.path)
+                                                  : panel.hostWindow.editBookmark(row.item)
+                    }
+                    GMenuItem {
+                        visible: row.isFolder; height: visible ? implicitHeight : 0
+                        iconName: "folder"
+                        text: "İçinde yeni klasör…"; onTriggered: panel.hostWindow.newBookmarkFolder(row.item.path)
+                    }
+                    GMenuItem {
+                        iconName: "trash"
+                        text: row.isFolder ? "Klasörü sil…" : "Sil"
+                        onTriggered: row.isFolder ? panel.hostWindow.confirmDeleteBookmarkFolder(row.item.path)
+                                                  : panel.hostWindow.removeBookmark(row.item.url)
                     }
                 }
 
@@ -276,9 +382,18 @@ Item {
                             elide: Text.ElideRight
                         }
                     }
+                    ControlButton {
+                        visible: rowHover.hovered && panel.dragRow < 0
+                        ink: panel.ink
+                        iconName: "note"
+                        iconSize: 13
+                        hint: row.isFolder ? "Klasörü düzenle" : "Düzenle / klasöre taşı"
+                        onClicked: row.isFolder ? panel.hostWindow.editBookmarkFolder(row.item.path)
+                                                : panel.hostWindow.editBookmark(row.item)
+                    }
                     Icon { visible: row.isFolder; name: "forward"; size: 14; color: panel.ink.subtle }
                     ControlButton {
-                        visible: !row.isFolder && rowHover.hovered
+                        visible: !row.isFolder && rowHover.hovered && panel.dragRow < 0
                         ink: panel.ink
                         iconName: "plus"
                         iconSize: 13
@@ -286,16 +401,13 @@ Item {
                         onClicked: panel.openBookmark(row.item, true)
                     }
                     ControlButton {
-                        visible: !row.isFolder && rowHover.hovered
+                        visible: !row.isFolder && rowHover.hovered && panel.dragRow < 0
                         ink: panel.ink
                         iconName: "trash"
                         iconSize: 13
                         dangerHover: true
                         hint: "Yer imini sil"
-                        onClicked: {
-                            panel.hostWindow.api.bookmark_remove(row.item.url)
-                            panel.hostWindow.refreshBookmarks()
-                        }
+                        onClicked: panel.hostWindow.removeBookmark(row.item.url)
                     }
                 }
             }

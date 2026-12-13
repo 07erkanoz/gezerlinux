@@ -18,6 +18,11 @@ fn main() {
             "qml/FlowPanel.qml",
             "qml/PanelSurface.qml",
             "qml/BookmarksPanel.qml",
+            "qml/BookmarkEditor.qml",
+            "qml/GMenu.qml",
+            "qml/GMenuItem.qml",
+            "qml/GMenuSeparator.qml",
+            "qml/Tip.qml",
         ]),
     )
     .qt_module("Gui")

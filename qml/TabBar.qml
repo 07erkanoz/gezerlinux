@@ -15,6 +15,7 @@ Item {
     property bool canReopenClosed: false
     property url logoUrl
 
+    property var hostWindow: null
     signal selectRequested(var page)
     signal closeRequested(var page)
     signal newTabRequested()
@@ -93,7 +94,10 @@ Item {
     // Sanallaştırılmış sekme şeridi: yüzlerce sekmede yalnızca görünen sekmeler çizilir.
     ListView {
         id: tabViewport
-        anchors.fill: parent
+        // Şerit sekme yüksekliğinde ve dikeyde ortada: sekmeler ve + düğmesi aynı hizada durur
+        // (yatay ListView sekmelerin y'sini kendisi sıfırlayabildiği için ortalama burada yapılır).
+        anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter }
+        height: root.tabHeight
         orientation: ListView.Horizontal
         clip: true
         spacing: root.tabGap
@@ -134,7 +138,6 @@ Item {
                 x: 2
                 width: root.addBtnWidth
                 height: root.tabHeight
-                anchors.verticalCenter: parent.verticalCenter
                 background: Rectangle {
                     radius: 9
                     color: parent.down ? root.ink.pressed : parent.hovered ? root.ink.tabHover : root.ink.tabIdle
@@ -158,7 +161,7 @@ Item {
 
                     width: isPinned ? root.pinnedWidth : root.normalTabWidth
                     height: root.tabHeight
-                    y: Math.round((tabViewport.height - height) / 2)
+                    y: 0
                     Accessible.role: Accessible.PageTab
                     Accessible.name: modelData ? modelData.caption : "Yeni sekme"
 
@@ -226,7 +229,7 @@ Item {
                                 if (!tabItem.isPinned)
                                     root.closeRequested(tabItem.modelData)
                             } else if (mouse.button === Qt.RightButton) {
-                                tabMenu.popup()
+                                { tabMenu.showSubMenu(sendMenu, root.devices.length > 0 && tabMenu.web && !tabMenu.page.incognito); tabMenu.popup() }
                             }
                         }
                         onPositionChanged: function(mouse) {
@@ -384,79 +387,97 @@ Item {
                                 radius: 6
                                 color: parent.hovered ? root.ink.hover : "transparent"
                             }
-                            ToolTip.visible: hovered
-                            ToolTip.text: "Sekmeyi kapat (Ctrl+W)"
+                            Tip {
+                                visible: parent.hovered
+                                text: "Sekmeyi kapat (Ctrl+W)"
+                            }
                             onClicked: root.closeRequested(tabItem.modelData)
                         }
                     }
 
-                    Menu {
+                    GMenu {
                         id: tabMenu
-                        background: Rectangle {
-                            implicitWidth: 210
-                            radius: 12
-                            color: root.ink.card
-                            border.color: root.ink.border
+                        ink: root.ink
+                        readonly property var page: tabItem.modelData
+                        readonly property bool web: !!(page && !page.home)
+                        GMenuItem {
+                            iconName: "plus"; text: "Sağına yeni sekme"; shortcut: "Ctrl+T"
+                            onTriggered: root.newTabRequested()
                         }
-                        MenuItem {
+                        GMenuItem {
+                            iconName: "reload"; text: "Yenile"; shortcut: "F5"
+                            enabled: tabMenu.web
+                            onTriggered: if (tabMenu.page) tabMenu.page.reload()
+                        }
+                        GMenuItem {
+                            iconName: "copy"; text: "Sekmeyi çoğalt"
+                            onTriggered: root.duplicateRequested(tabMenu.page)
+                        }
+                        GMenuItem {
+                            iconName: tabItem.isPinned ? "close" : "lock"
                             text: tabItem.isPinned ? "Sabitlemeyi kaldır" : "Sekmeyi sabitle"
-                            onTriggered: root.togglePinRequested(tabItem.modelData)
+                            onTriggered: root.togglePinRequested(tabMenu.page)
                         }
-                        MenuItem {
-                            text: tabItem.modelData && tabItem.modelData.audioMuted ? "Sesi aç" : "Sekmeyi sessize al"
-                            enabled: !!(tabItem.modelData && !tabItem.modelData.home)
-                            onTriggered: if (tabItem.modelData) tabItem.modelData.toggleMute()
+                        GMenuItem {
+                            iconName: tabMenu.page && tabMenu.page.audioMuted ? "volume" : "mute"
+                            text: tabMenu.page && tabMenu.page.audioMuted ? "Sesi aç" : "Sekmeyi sessize al"
+                            enabled: tabMenu.web
+                            onTriggered: if (tabMenu.page) tabMenu.page.toggleMute()
                         }
-                        MenuItem {
-                            text: "Yenile"
-                            enabled: !!(tabItem.modelData && !tabItem.modelData.home)
-                            onTriggered: if (tabItem.modelData) tabItem.modelData.reload()
+                        GMenuSeparator {}
+                        GMenuItem {
+                            iconName: "split"; text: "Yan yana aç"
+                            enabled: tabMenu.page !== root.primaryPage
+                            onTriggered: root.splitWithRequested(tabMenu.page)
                         }
-                        MenuItem {
-                            text: "Sekmeyi çoğalt"
-                            onTriggered: root.duplicateRequested(tabItem.modelData)
-                        }
-                        MenuItem {
-                            text: "Yan yana aç"
-                            enabled: tabItem.modelData !== root.primaryPage
-                            onTriggered: root.splitWithRequested(tabItem.modelData)
-                        }
-                        Menu {
+                        GMenu {
                             id: sendMenu
                             title: "Cihazda aç"
-                            enabled: root.devices.length > 0 && !!(tabItem.modelData && !tabItem.modelData.home && !tabItem.modelData.incognito)
-                            background: Rectangle {
-                                implicitWidth: 200
-                                radius: 12
-                                color: root.ink.card
-                                border.color: root.ink.border
-                            }
+                            ink: root.ink
+                            enabled: root.devices.length > 0 && tabMenu.web && !tabMenu.page.incognito
                             Instantiator {
                                 model: root.devices
-                                delegate: MenuItem {
+                                delegate: GMenuItem {
                                     required property var modelData
-                                    text: (modelData.platform === "android" ? "📱  " : "💻  ") + modelData.name
-                                    onTriggered: root.sendToDeviceRequested(tabItem.modelData, modelData.id)
+                                    iconName: modelData.platform === "android" ? "phone" : "monitor"
+                                    text: modelData.name
+                                    onTriggered: root.sendToDeviceRequested(tabMenu.page, modelData.id)
                                 }
                                 onObjectAdded: (index, object) => sendMenu.insertItem(index, object)
                                 onObjectRemoved: (index, object) => sendMenu.removeItem(object)
                             }
                         }
-                        MenuSeparator {}
-                        MenuItem {
-                            text: "Kapatılan sekmeyi geri aç"
+                        GMenuItem {
+                            iconName: "link"; text: "Adresi kopyala"
+                            enabled: tabMenu.web && !!root.hostWindow
+                            onTriggered: root.hostWindow.copyText(tabMenu.page.address)
+                        }
+                        GMenuItem {
+                            iconName: "star"; text: "Yer imlerine ekle"
+                            enabled: tabMenu.web && !tabMenu.page.incognito && !!root.hostWindow
+                            onTriggered: root.hostWindow.bookmarkPage(tabMenu.page)
+                        }
+                        GMenuSeparator {}
+                        GMenuItem {
+                            iconName: "history"; text: "Kapatılan sekmeyi geri aç"; shortcut: "Ctrl+Shift+T"
                             enabled: root.canReopenClosed
                             onTriggered: root.reopenClosedRequested()
                         }
-                        MenuItem {
-                            text: "Diğer sekmeleri kapat"
-                            enabled: root.tabs.length > 1
-                            onTriggered: root.closeOthersRequested(tabItem.modelData)
+                        GMenuItem {
+                            iconName: "close"; text: "Sağdaki sekmeleri kapat"
+                            enabled: tabItem.index < root.tabs.length - 1 && !!root.hostWindow
+                            onTriggered: root.hostWindow.closeTabsToRight(tabMenu.page)
                         }
-                        MenuItem {
-                            text: "Sekmeyi kapat"
+                        GMenuItem {
+                            iconName: "close"; text: "Diğer sekmeleri kapat"
+                            enabled: root.tabs.length > 1
+                            onTriggered: root.closeOthersRequested(tabMenu.page)
+                        }
+                        GMenuItem {
+                            iconName: "close"; text: "Sekmeyi kapat"; shortcut: "Ctrl+W"
+                            danger: true
                             enabled: !tabItem.isPinned
-                            onTriggered: root.closeRequested(tabItem.modelData)
+                            onTriggered: root.closeRequested(tabMenu.page)
                         }
                     }
                 }

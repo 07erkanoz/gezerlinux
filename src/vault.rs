@@ -29,6 +29,32 @@ struct StoredEntry {
     auto_login: bool,
     #[serde(rename = "updatedAt", default)]
     updated_at: u64,
+    /// Silindi işareti: senkronda öteki cihazlardan da silinsin diye kayıt boş olarak kalır.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    deleted: bool,
+}
+
+/// Cihazlar arası eşitlenen kasa (halkanın anahtarıyla uçtan uca şifrelenir; sunucu göremez).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct VaultSync {
+    pub version: u32,
+    pub entries: Vec<SyncEntry>,
+    #[serde(rename = "neverSave")]
+    pub never_save: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct SyncEntry {
+    pub origin: String,
+    pub username: String,
+    pub password: String,
+    #[serde(rename = "autoLogin")]
+    pub auto_login: bool,
+    #[serde(rename = "updatedAt")]
+    pub updated_at: u64,
+    pub deleted: bool,
 }
 
 /// Doldurma için çözülmüş kayıt (sadece eşleşen origin için kullanılır).
@@ -241,7 +267,8 @@ impl VaultStore {
         let Some(origin) = origin_of(raw_url) else {
             return Vec::new();
         };
-        let file = self.read_file();
+        let mut file = self.read_file();
+        file.entries.retain(|e| !e.deleted);
         if !file.entries.iter().any(|entry| entry.origin == origin) {
             return Vec::new();
         }
@@ -283,6 +310,7 @@ impl VaultStore {
             .read_file()
             .entries
             .into_iter()
+            .filter(|e| !e.deleted)
             .map(|e| CredentialMeta {
                 id: e.id,
                 origin: e.origin,
@@ -348,6 +376,7 @@ impl VaultStore {
             existing.ciphertext = to_hex(&cipher);
             existing.auto_login = auto_login;
             existing.updated_at = now;
+            existing.deleted = false;
         } else {
             let mut id_bytes = [0u8; 8];
             let _ = random_bytes(&mut id_bytes);
@@ -359,6 +388,7 @@ impl VaultStore {
                 ciphertext: to_hex(&cipher),
                 auto_login,
                 updated_at: now,
+                deleted: false,
             });
         }
         self.write_file(&file).is_ok()
@@ -376,12 +406,109 @@ impl VaultStore {
 
     pub fn delete(&self, id: &str) -> bool {
         let mut file = self.read_file();
-        let before = file.entries.len();
-        file.entries.retain(|e| e.id != id);
-        if file.entries.len() == before {
+        let Some(entry) = file.entries.iter_mut().find(|e| e.id == id && !e.deleted) else {
             return false;
-        }
+        };
+        entry.deleted = true;
+        entry.nonce.clear();
+        entry.ciphertext.clear();
+        entry.updated_at = now_epoch();
         self.write_file(&file).is_ok()
+    }
+
+    fn decrypt(key: &[u8; 32], e: &StoredEntry) -> Option<String> {
+        let nonce = <[u8; 12]>::try_from(from_hex(&e.nonce)?.as_slice()).ok()?;
+        String::from_utf8(chacha20_apply(key, &nonce, &from_hex(&e.ciphertext)?)).ok()
+    }
+
+    /// Eşitleme için kasanın tamamı (şifreler açık; çağıran halkanın anahtarıyla mühürler).
+    pub fn export_sync(&self) -> VaultSync {
+        let file = self.read_file();
+        let key = self.load_or_create_key().ok();
+        let mut entries: Vec<SyncEntry> = file
+            .entries
+            .iter()
+            .filter_map(|e| {
+                let password = if e.deleted { String::new() } else { Self::decrypt(key.as_ref()?, e)? };
+                Some(SyncEntry {
+                    origin: e.origin.clone(),
+                    username: e.username.clone(),
+                    password,
+                    auto_login: e.auto_login,
+                    updated_at: e.updated_at,
+                    deleted: e.deleted,
+                })
+            })
+            .collect();
+        entries.sort_by(|a, b| (&a.origin, &a.username).cmp(&(&b.origin, &b.username)));
+        let mut never_save = file.never_save.clone();
+        never_save.sort();
+        VaultSync { version: 1, entries, never_save }
+    }
+
+    /// Uzaktaki kasayı birleştirir: (site, kullanıcı) başına en yeni kayıt kazanır, silinenler silinir.
+    /// Bir şey değiştiyse true.
+    pub fn merge_sync(&self, remote: VaultSync) -> bool {
+        let Ok(key) = self.load_or_create_key() else { return false };
+        let mut file = self.read_file();
+        file.version = 1;
+        let mut changed = false;
+        for r in remote.entries {
+            let username = r.username.trim().to_owned();
+            let Some(origin) = origin_of(&r.origin) else { continue };
+            if username.is_empty() || username.len() > 300 || r.password.len() > 1000 || (!r.deleted && r.password.is_empty()) {
+                continue;
+            }
+            let local = file.entries.iter_mut().find(|e| e.origin == origin && e.username == username);
+            if let Some(e) = &local {
+                if e.updated_at >= r.updated_at {
+                    continue;
+                }
+            }
+            let (nonce, ciphertext) = if r.deleted {
+                (String::new(), String::new())
+            } else {
+                let mut nonce = [0u8; 12];
+                if random_bytes(&mut nonce).is_err() {
+                    continue;
+                }
+                (to_hex(&nonce), to_hex(&chacha20_apply(&key, &nonce, r.password.as_bytes())))
+            };
+            match local {
+                Some(e) => {
+                    e.nonce = nonce;
+                    e.ciphertext = ciphertext;
+                    e.auto_login = r.auto_login;
+                    e.updated_at = r.updated_at;
+                    e.deleted = r.deleted;
+                }
+                None if r.deleted => continue,
+                None => {
+                    let mut id_bytes = [0u8; 8];
+                    let _ = random_bytes(&mut id_bytes);
+                    file.entries.push(StoredEntry {
+                        id: to_hex(&id_bytes),
+                        origin,
+                        username,
+                        nonce,
+                        ciphertext,
+                        auto_login: r.auto_login,
+                        updated_at: r.updated_at,
+                        deleted: false,
+                    });
+                }
+            }
+            changed = true;
+        }
+        for o in remote.never_save {
+            if let Some(origin) = origin_of(&o) {
+                if !file.never_save.contains(&origin) {
+                    file.never_save.push(origin);
+                    changed = true;
+                }
+            }
+        }
+        changed && self.write_file(&file).is_ok()
     }
 
     pub fn add_never_save(&self, raw_url: &str) -> bool {
@@ -450,6 +577,32 @@ mod tests {
         assert!(store.delete(&list[0].id));
         assert!(store.for_origin("https://avukat.uyap.gov.tr").is_empty());
         let _ = fs::remove_dir_all(&store.dir);
+    }
+
+    #[test]
+    fn vault_sync_merges_newest_and_deletions() {
+        let a = temp_store("sync-a");
+        let b = temp_store("sync-b");
+        assert!(a.save("https://site.example/login", "ali", "bir", false));
+        assert!(b.merge_sync(a.export_sync()));
+        assert_eq!(b.for_origin("https://site.example")[0].password, "bir");
+        // Kendi kasasında açık şifre durmaz; b kendi anahtarıyla şifreler
+        assert!(!fs::read_to_string(b.data_path()).unwrap().contains("\"bir\""));
+        // Silme öteki cihaza geçer
+        let id = a.for_origin("https://site.example")[0].id.clone();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        assert!(a.delete(&id));
+        assert!(b.merge_sync(a.export_sync()));
+        assert!(b.for_origin("https://site.example").is_empty());
+        // Eski bir kayıt yenisini ezmez
+        assert!(!b.merge_sync(VaultSync {
+            version: 1,
+            entries: vec![SyncEntry { origin: "https://site.example".into(), username: "ali".into(),
+                                      password: "eski".into(), updated_at: 1, ..Default::default() }],
+            never_save: vec![],
+        }));
+        let _ = fs::remove_dir_all(&a.dir);
+        let _ = fs::remove_dir_all(&b.dir);
     }
 
     #[test]

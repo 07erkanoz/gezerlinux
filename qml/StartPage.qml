@@ -16,17 +16,19 @@ Item {
     readonly property color tileBg: hasImage ? "#38000000" : ink.glass
     readonly property color tileHover: hasImage ? "#58000000" : ink.tabHover
 
-    readonly property var recentTabs: privateMode ? [] : hostWindow.visibleTabs
+    readonly property var sections: hostWindow.homeSections
+    readonly property var recentTabs: privateMode || !sections.tabs ? [] : hostWindow.visibleTabs
         .filter(tab => tab !== browserPage && !tab.home && !tab.incognito && !tab.authTab && tab.address)
         .sort((left, right) => right.lastActiveMs - left.lastActiveMs)
         .slice(0, 4)
-    readonly property var savedLayouts: privateMode ? [] : hostWindow.workspaces.slice(0, 4)
-    readonly property var topBookmarks: privateMode ? [] : hostWindow.bookmarksList.slice(0, 8)
+    readonly property var savedLayouts: privateMode || !sections.layouts ? [] : hostWindow.workspaces.slice(0, 4)
+    readonly property var topBookmarks: privateMode || !sections.bookmarks ? [] : hostWindow.bookmarksList.slice(0, 8)
     readonly property var continueTabs: {
-        if (privateMode) return []
+        if (privateMode || !sections["continue"]) return []
+        const hidden = hostWindow.hiddenContinue
         const out = []
         for (const device of hostWindow.remoteTabs) {
-            for (const tab of device.tabs.slice(0, 3))
+            for (const tab of device.tabs.filter(t => !hidden.includes(t.url)).slice(0, 3))
                 out.push({ url: tab.url, title: tab.title, device: device.name, platform: device.platform })
         }
         return out.slice(0, 4)
@@ -75,14 +77,18 @@ Item {
         property string symbol: ""
         property string address: ""
         property url liveIcon: ""
+        property string removeHint: ""
+        signal removeRequested()
         hoverEnabled: true
         implicitHeight: 56
         leftPadding: 10
         rightPadding: 10
         Accessible.name: title
-        ToolTip.visible: hovered && detail !== ""
-        ToolTip.delay: 600
-        ToolTip.text: detail
+        Tip {
+            visible: parent.hovered && detail !== ""
+            text: detail
+            delay: 600
+        }
 
         background: Rectangle {
             radius: 13
@@ -119,6 +125,26 @@ Item {
                 Label { Layout.fillWidth: true; text: entry.title; color: start.fg; elide: Text.ElideRight; font.pixelSize: 13; font.weight: Font.DemiBold }
                 Label { visible: text !== ""; Layout.fillWidth: true; text: entry.detail; color: start.fgMuted; elide: Text.ElideRight; font.pixelSize: 11 }
             }
+            // Kaldır: yalnız üstüne gelince görünür
+            Rectangle {
+                visible: entry.removeHint !== "" && (entry.hovered || removeMouse.containsMouse)
+                Layout.preferredWidth: 24
+                Layout.preferredHeight: 24
+                radius: 12
+                color: removeMouse.containsMouse ? (start.hasImage ? "#40ffffff" : start.ink.pressed) : "transparent"
+                Icon { anchors.centerIn: parent; name: "close"; size: 12; color: start.fgMuted }
+                MouseArea {
+                    id: removeMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: entry.removeRequested()
+                }
+                Tip {
+                    visible: removeMouse.containsMouse
+                    text: entry.removeHint
+                }
+            }
         }
     }
 
@@ -132,9 +158,11 @@ Item {
         implicitWidth: 104
         implicitHeight: 104
         Accessible.name: modelData.name
-        ToolTip.visible: hovered
-        ToolTip.delay: 700
-        ToolTip.text: start.hostWindow.siteFor(modelData.address)
+        Tip {
+            visible: parent.hovered
+            text: start.hostWindow.siteFor(modelData.address)
+            delay: 700
+        }
         onClicked: start.hostWindow.go(start.browserPage, modelData.address)
 
         background: Rectangle {
@@ -176,20 +204,41 @@ Item {
             acceptedButtons: Qt.RightButton
             onTapped: tileMenu.popup()
         }
-        Menu {
+        GMenu {
             id: tileMenu
-            MenuItem { text: "Yeni sekmede aç"; onTriggered: start.hostWindow.addTab(tile.modelData.address, true, false, false) }
-            MenuItem { text: "Yan yana aç"; onTriggered: start.hostWindow.openUrlInSplit(tile.modelData.address, false) }
-            MenuSeparator {}
-            MenuItem { text: "Kısayolu kaldır"; onTriggered: start.hostWindow.removeShortcut(tile.modelData.address) }
+            GMenuItem { iconName: "plus"; text: "Yeni sekmede aç"; onTriggered: start.hostWindow.addTab(tile.modelData.address, true, false, false) }
+            GMenuItem { iconName: "split"; text: "Yan yana aç"; onTriggered: start.hostWindow.openUrlInSplit(tile.modelData.address, false) }
+            GMenuSeparator {}
+            GMenuItem { iconName: "trash"; text: "Kısayolu kaldır"; onTriggered: start.hostWindow.removeShortcut(tile.modelData.address) }
         }
     }
 
-    component SectionTitle: Label {
+    component SectionTitle: RowLayout {
+        id: sectionTitle
+        property string text: ""
+        property string section: ""   // boş değilse "Gizle" bağlantısı bu bölümü ana sayfadan kaldırır
         Layout.topMargin: 10
-        color: start.fg
-        font.pixelSize: 14
-        font.weight: Font.DemiBold
+        Layout.fillWidth: true
+        Label { text: sectionTitle.text; color: start.fg; font.pixelSize: 14; font.weight: Font.DemiBold }
+        Item { Layout.fillWidth: true }
+        Label {
+            visible: sectionTitle.section !== ""
+            text: "Gizle"
+            color: hideMouse.containsMouse ? start.fg : start.fgMuted
+            font.pixelSize: 11
+            MouseArea {
+                id: hideMouse
+                anchors.fill: parent
+                anchors.margins: -4
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: start.hostWindow.setHomeSection(sectionTitle.section, false)
+            }
+            Tip {
+                visible: hideMouse.containsMouse
+                text: "Bu bölümü ana sayfada gösterme (Ayarlar › Ana sayfa'dan geri açılır)"
+            }
+        }
     }
 
     ScrollView {
@@ -325,8 +374,10 @@ Item {
                     implicitHeight: 104
                     hoverEnabled: true
                     onClicked: start.hostWindow.openShortcutDialog()
-                    ToolTip.visible: hovered
-                    ToolTip.text: "Kısayol ekle"
+                    Tip {
+                        visible: parent.hovered
+                        text: "Kısayol ekle"
+                    }
                     background: Rectangle { radius: 18; color: parent.hovered ? start.tileHover : "transparent" }
                     contentItem: ColumnLayout {
                         spacing: 8
@@ -344,7 +395,7 @@ Item {
                 }
             }
 
-            SectionTitle { visible: start.continueTabs.length > 0; text: "Diğer cihazlarda kaldığın yer" }
+            SectionTitle { visible: start.continueTabs.length > 0; text: "Diğer cihazlarda kaldığın yer"; section: "continue" }
             GridLayout {
                 visible: start.continueTabs.length > 0
                 Layout.fillWidth: true
@@ -360,12 +411,14 @@ Item {
                         title: modelData.title || start.hostWindow.siteFor(modelData.url)
                         detail: (modelData.platform === "android" ? "📱 " : "💻 ") + modelData.device + " · " + start.hostWindow.siteFor(modelData.url)
                         address: modelData.url
+                        removeHint: "Ana sayfada gösterme"
+                        onRemoveRequested: start.hostWindow.hideContinue(modelData.url)
                         onClicked: start.hostWindow.go(start.browserPage, modelData.url)
                     }
                 }
             }
 
-            SectionTitle { visible: start.recentTabs.length > 0; text: "Açık sekmeler" }
+            SectionTitle { visible: start.recentTabs.length > 0; text: "Açık sekmeler"; section: "tabs" }
             GridLayout {
                 visible: start.recentTabs.length > 0
                 Layout.fillWidth: true
@@ -382,6 +435,8 @@ Item {
                         detail: start.hostWindow.siteFor(modelData.address)
                         address: modelData.address
                         liveIcon: modelData.iconUrl
+                        removeHint: "Sekmeyi kapat"
+                        onRemoveRequested: start.hostWindow.closeTab(modelData)
                         onClicked: start.hostWindow.selectPage(modelData)
                     }
                 }
@@ -415,7 +470,7 @@ Item {
             RowLayout {
                 visible: start.topBookmarks.length > 0
                 Layout.fillWidth: true
-                SectionTitle { text: "Yer imleri"; Layout.fillWidth: true }
+                SectionTitle { text: "Yer imleri"; section: "bookmarks" }
                 ControlButton {
                     ink: start.ink
                     text: "Tümü"
@@ -446,7 +501,7 @@ Item {
                 }
             }
 
-            SectionTitle { visible: start.savedLayouts.length > 0; text: "Kayıtlı yan yana düzenler" }
+            SectionTitle { visible: start.savedLayouts.length > 0; text: "Kayıtlı yan yana düzenler"; section: "layouts" }
             GridLayout {
                 visible: start.savedLayouts.length > 0
                 Layout.fillWidth: true

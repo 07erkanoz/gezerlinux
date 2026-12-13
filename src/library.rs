@@ -112,6 +112,13 @@ pub struct Bookmark {
     pub updated_at: u64,
     #[serde(default)]
     pub deleted: bool,
+    /// Klasör içindeki sıra (1, 2, 3…); 0 = sırasız (eski kayıtlar, en sonda değil en başta, en yeni önce).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pos: f64,
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -152,6 +159,16 @@ pub struct Suggestion {
     /// Adres çubuğunda satır içi tamamlanacak metin (yazılanla başlar); yoksa boş.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub inline: String,
+}
+
+/// "a / b//c " → "a/b/c"
+fn clean_folder(folder: &str) -> String {
+    folder.split('/').map(str::trim).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("/")
+}
+
+/// Klasörün sonundaki sıra numarası
+fn next_pos(list: &[Bookmark], folder: &str) -> f64 {
+    list.iter().filter(|b| !b.deleted && b.folder == folder).map(|b| b.pos).fold(0.0, f64::max) + 1.0
 }
 
 /// "https://www.ornek.com.tr/a" → "ornek.com.tr/a"
@@ -259,8 +276,86 @@ impl LibraryStore {
             .into_iter()
             .filter(|b| !b.deleted && is_web(&b.url))
             .collect();
-        list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        list.sort_by(|a, b| a.pos.total_cmp(&b.pos).then_with(|| b.updated_at.cmp(&a.updated_at)));
         list
+    }
+
+    /// Başlığı ve klasörü değiştirir; klasör değişince yeni klasörün sonuna gider.
+    pub fn update_bookmark(&self, url: &str, title: &str, folder: &str) -> bool {
+        let folder = clean_folder(folder);
+        let mut list = self.read_bookmarks_raw();
+        let end = next_pos(&list, &folder);
+        let Some(b) = list.iter_mut().find(|b| b.url == url.trim() && !b.deleted) else { return false };
+        if !title.trim().is_empty() {
+            b.title = title.trim().to_owned();
+        }
+        if b.folder != folder {
+            b.folder = folder;
+            b.pos = end;
+        }
+        b.updated_at = now_epoch();
+        self.write_bookmarks(&list).is_ok()
+    }
+
+    /// Bir klasördeki yer imlerinin sırası: verilen adresler bu sırayla 1, 2, 3… olur.
+    pub fn reorder_bookmarks(&self, folder: &str, urls: &[String]) -> bool {
+        let folder = clean_folder(folder);
+        let mut list = self.read_bookmarks_raw();
+        let now = now_epoch();
+        let mut changed = false;
+        for (i, url) in urls.iter().enumerate() {
+            if let Some(b) = list.iter_mut().find(|b| &b.url == url && !b.deleted) {
+                let pos = (i + 1) as f64;
+                if b.pos != pos || b.folder != folder {
+                    b.pos = pos;
+                    b.folder = folder.clone();
+                    b.updated_at = now;
+                    changed = true;
+                }
+            }
+        }
+        changed && self.write_bookmarks(&list).is_ok()
+    }
+
+    /// Klasörü (alt klasörleriyle) yeniden adlandırır ya da başka klasörün içine taşır.
+    pub fn rename_folder(&self, from: &str, to: &str) -> bool {
+        let (from, to) = (clean_folder(from), clean_folder(to));
+        if from.is_empty() || to.is_empty() || from == to {
+            return false;
+        }
+        let mut list = self.read_bookmarks_raw();
+        let now = now_epoch();
+        let mut changed = false;
+        for b in list.iter_mut().filter(|b| !b.deleted) {
+            if b.folder == from || b.folder.starts_with(&format!("{from}/")) {
+                b.folder = format!("{to}{}", &b.folder[from.len()..]);
+                b.updated_at = now;
+                changed = true;
+            }
+        }
+        changed && self.write_bookmarks(&list).is_ok()
+    }
+
+    /// Klasörü içindeki bütün yer imleriyle siler; silinen sayısını döndürür.
+    pub fn delete_folder(&self, path: &str) -> usize {
+        let path = clean_folder(path);
+        if path.is_empty() {
+            return 0;
+        }
+        let mut list = self.read_bookmarks_raw();
+        let now = now_epoch();
+        let mut n = 0;
+        for b in list.iter_mut().filter(|b| !b.deleted) {
+            if b.folder == path || b.folder.starts_with(&format!("{path}/")) {
+                b.deleted = true;
+                b.updated_at = now;
+                n += 1;
+            }
+        }
+        if n > 0 {
+            let _ = self.write_bookmarks(&list);
+        }
+        n
     }
 
     pub fn is_bookmarked(&self, url: &str) -> bool {
@@ -304,6 +399,7 @@ impl LibraryStore {
             folder: folder.trim().to_owned(),
             updated_at: now,
             deleted: false,
+            pos: next_pos(&list, folder.trim()),
         });
         let _ = self.write_bookmarks(&list);
         true
@@ -345,6 +441,7 @@ impl LibraryStore {
                 old.folder = folder.clone();
                 old.updated_at = now;
             } else {
+                let pos = next_pos(&list, folder);
                 list.push(Bookmark {
                     id: gen_id("bm", url),
                     title: title.clone(),
@@ -352,6 +449,7 @@ impl LibraryStore {
                     folder: folder.clone(),
                     updated_at: now,
                     deleted: false,
+                    pos,
                 });
             }
             added += 1;
@@ -403,6 +501,7 @@ impl LibraryStore {
                                 })
                                 .filter(|t| !t.is_empty())
                                 .unwrap_or_else(|| url.clone());
+                            let pos = next_pos(&list, &current_folder);
                             list.push(Bookmark {
                                 id: gen_id("bm", &url),
                                 title,
@@ -410,6 +509,7 @@ impl LibraryStore {
                                 folder: current_folder.clone(),
                                 updated_at: now,
                                 deleted: false,
+                                pos,
                             });
                             added += 1;
                         }
@@ -714,6 +814,24 @@ mod tests {
             std::env::temp_dir().join(format!("gezer-lib-test-{}-{}", name, std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         LibraryStore::new(dir)
+    }
+
+    #[test]
+    fn bookmarks_reorder_move_and_folders() {
+        let lib = temp_lib("folders");
+        for (t, u) in [("A", "https://a.tr/"), ("B", "https://b.tr/"), ("C", "https://c.tr/")] {
+            lib.toggle_bookmark(t, u, "");
+        }
+        let order = |lib: &LibraryStore| lib.list_bookmarks().iter().map(|b| b.title.clone()).collect::<Vec<_>>();
+        assert_eq!(order(&lib), ["A", "B", "C"], "yeni yer imi sona eklenir");
+        assert!(lib.reorder_bookmarks("", &["https://c.tr/".into(), "https://a.tr/".into(), "https://b.tr/".into()]));
+        assert_eq!(order(&lib), ["C", "A", "B"]);
+        assert!(lib.update_bookmark("https://a.tr/", "A2", " Hukuk / İş "));
+        assert_eq!(lib.list_bookmarks().iter().find(|b| b.url == "https://a.tr/").unwrap().folder, "Hukuk/İş");
+        assert!(lib.rename_folder("Hukuk", "Avukatlık"));
+        assert_eq!(lib.list_bookmarks().iter().find(|b| b.title == "A2").unwrap().folder, "Avukatlık/İş");
+        assert_eq!(lib.delete_folder("Avukatlık"), 1);
+        assert_eq!(order(&lib), ["C", "B"]);
     }
 
     #[test]

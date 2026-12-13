@@ -120,8 +120,10 @@ RowLayout {
                     cursorShape: Qt.PointingHandCursor
                     onClicked: bar.siteControlsRequested()
                 }
-                ToolTip.visible: secMouse.containsMouse
-                ToolTip.text: (bar.isHttps ? "Güvenli (HTTPS)" : "Güvensiz (HTTP)") + " — Site denetimi & izinler"
+                Tip {
+                    visible: secMouse.containsMouse
+                    text: (bar.isHttps ? "Güvenli (HTTPS)" : "Güvensiz (HTTP)") + " — Site denetimi & izinler"
+                }
             }
 
             Icon {
@@ -207,8 +209,10 @@ RowLayout {
                     verticalAlignment: Text.AlignVCenter
                 }
                 background: Rectangle { radius: 8; color: bar.ink.accentSoft }
-                ToolTip.visible: hovered
-                ToolTip.text: "Yakınlaştırmayı sıfırla (Ctrl+0)"
+                Tip {
+                    visible: parent.hovered
+                    text: "Yakınlaştırmayı sıfırla (Ctrl+0)"
+                }
                 onClicked: bar.zoomResetRequested()
             }
 

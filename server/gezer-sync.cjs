@@ -31,7 +31,7 @@ const LIMIT = {
 const RE = {
   group: /^[0-9a-f]{32}$/,
   device: /^[0-9a-f]{16}$/,
-  key: /^(lib|tabs-[0-9a-f]{16})$/,
+  key: /^(lib|vault|tabs-[0-9a-f]{16})$/,
   b64: /^[A-Za-z0-9+/]+={0,2}$/,
   secret: /^[A-Za-z0-9_-]{16,64}$/,
 };

@@ -18,7 +18,9 @@ ApplicationWindow {
     // Normal pencerede köşeler yuvarlak; büyütülmüş ya da tam ekranken düz (ve maske maliyeti yok).
     readonly property bool roundedFrame: visibility === Window.Windowed && !testing
     readonly property int frameRadius: 12
-    color: roundedFrame ? "transparent" : ink.canvas
+    // Pencere zemini her zaman saydam: büyüt/küçült geçişinde opak↔saydam değişimi köşelerde
+    // bir kare siyah bırakıyordu. Düz zemini aşağıdaki Rectangle çizer (büyütülmüşken köşesiz).
+    color: testing ? ink.canvas : "transparent"
 
     Browser { id: browser }
 
@@ -50,11 +52,22 @@ ApplicationWindow {
         contentItem.layer.enabled = roundedFrame
     }
     onRoundedFrameChanged: applyFrameShape()
-    Theme { id: ink; dark: window.dark; focusLayout: window.focusLayout }
+    Theme { id: ink; dark: window.dark; focusLayout: window.focusLayout; tone: window.themeTone }
     readonly property alias appearancePalette: ink
 
     property string themeMode: "system"
-    readonly property bool dark: themeMode === "dark" ||
+    // Sade temalar (opak, düz renk): themeMode bunlardan biriyse cam görünümü yerine o kullanılır.
+    readonly property var plainThemes: [
+        { value: "white", label: "Beyaz", bg: "#ffffff", strip: "#f1f3f4", accent: "#1a73e8", dark: false },
+        { value: "paper", label: "Kâğıt", bg: "#f6f1e7", strip: "#ece5d6", accent: "#8a5a2b", dark: false },
+        { value: "mist", label: "Sis", bg: "#eceef1", strip: "#e1e4e8", accent: "#3b6ea8", dark: false },
+        { value: "sage", label: "Adaçayı", bg: "#edf1ea", strip: "#e1e8dd", accent: "#3f7a4f", dark: false },
+        { value: "night", label: "Gece", bg: "#2b2c30", strip: "#18191b", accent: "#8ab4f8", dark: true },
+        { value: "black", label: "Siyah", bg: "#18181a", strip: "#000000", accent: "#8ab4f8", dark: true }
+    ]
+    readonly property var plainTheme: plainThemes.find(item => item.value === themeMode) || null
+    readonly property string themeTone: plainTheme ? plainTheme.value : ""
+    readonly property bool dark: plainTheme ? plainTheme.dark : themeMode === "dark" ||
                                  (themeMode === "system" && Qt.styleHints.colorScheme === Qt.Dark)
     property bool settingsOpen: false
     property bool tabPreviews: true
@@ -342,6 +355,14 @@ ApplicationWindow {
             showToast((device ? device.name : "Cihaz") + " cihazına gönderildi")
         }
     }
+    function sendLinkToDevice(url, title, deviceId) {
+        if (!url) return
+        const device = otherDevices.find(d => d.id === deviceId)
+        if (browser.flow_send(deviceId, "tab", title || "", url, "")) {
+            refreshFlow()
+            showToast((device ? device.name : "Cihaz") + " cihazına gönderildi")
+        }
+    }
     // Başka cihazdan gelen sekme
     property var incomingTab: null
     function announceIncoming() {
@@ -427,7 +448,7 @@ ApplicationWindow {
         browserLayout = layout
         if (focusLayout)
             chromeLinger.restart()
-        queueSave()
+        savePreferenceNow()
     }
 
     function focusAddress() {
@@ -985,6 +1006,11 @@ ApplicationWindow {
         refreshBookmarks()
         bookmarksDrawer.open()
     }
+    function openBookmarksAt(folder) {
+        if (bookmarksDrawer.opened) bookmarksPanel.folder = folder || ""
+        else bookmarksPanel.startFolder = folder || ""
+        openBookmarks()
+    }
 
     function refreshHistory(query) {
         try { historyList = JSON.parse(browser.history_list(query || "")) }
@@ -1283,6 +1309,48 @@ ApplicationWindow {
             closeTab(entry)
     }
 
+    // ── Sayfa çevirisi: aynı sekmede Google'ın çeviri vekili (site.translate.goog) ──
+    function isTranslated(address) { return /^https:\/\/[^/]+\.translate\.goog\//.test(address || "") }
+    function translatedUrl(address, lang) {
+        const u = new URL(address)
+        const host = u.hostname.replace(/-/g, "--").replace(/\./g, "-")
+        const q = u.search ? u.search.slice(1) + "&" : ""
+        return "https://" + host + ".translate.goog" + u.pathname + "?" + q +
+               "_x_tr_sl=auto&_x_tr_tl=" + (lang || "tr") + "&_x_tr_hl=tr&_x_tr_pto=wapp" + u.hash
+    }
+    function originalUrl(address) {
+        const u = new URL(address)
+        const host = u.hostname.replace(/\.translate\.goog$/, "").replace(/--/g, "\u0000").replace(/-/g, ".").replace(/\u0000/g, "-")
+        const params = u.search.slice(1).split("&").filter(p => p && !p.startsWith("_x_tr_"))
+        return "https://" + host + u.pathname + (params.length ? "?" + params.join("&") : "") + u.hash
+    }
+    function translatePage(page) {
+        page = page || active
+        if (!page || page.home || !/^https?:/.test(page.address)) return
+        if (isTranslated(page.address)) { go(page, originalUrl(page.address)); return }
+        if (page.address.startsWith("http://")) {
+            addTab("https://translate.google.com/translate?sl=auto&tl=tr&u=" + encodeURIComponent(page.address), true, false, page.incognito)
+            return
+        }
+        go(page, translatedUrl(page.address, "tr"))
+        showToast("Sayfa Türkçeye çevriliyor — geri almak için yine Ctrl+Shift+Y")
+    }
+
+    function closeTabsToRight(page) {
+        const list = visibleTabs
+        const at = list.indexOf(page)
+        if (at < 0) return
+        for (const entry of list.slice(at + 1).filter(e => !e.pinned))
+            closeTab(entry)
+    }
+    function bookmarkPage(page) {
+        if (!page || !page.address || page.home) return
+        if (!browser.bookmark_is_saved(page.address))
+            browser.bookmark_toggle(page.caption || siteFor(page.address), page.address, "")
+        refreshBookmarks()
+        showToast("Yer imlerine eklendi")
+    }
+
     function reorderTabs(fromIndex, toIndex) {
         if (fromIndex < 0 || toIndex < 0 || fromIndex >= tabs.length || toIndex >= tabs.length || fromIndex === toIndex)
             return
@@ -1328,12 +1396,11 @@ ApplicationWindow {
     }
 
     function toggleSidebar() {
-        if (focusLayout) {
+        if (focusLayout)
             focusPanelOpen = !focusPanelOpen
-        } else {
+        else
             panelOpen = !panelOpen
-            queueSave()
-        }
+        savePreferenceNow()
     }
 
     function toggleMaximized() {
@@ -1373,6 +1440,92 @@ ApplicationWindow {
         if (initialized && !testing)
             storeTimer.restart()
     }
+    // Düzen/panel gibi tercihler beklemeden yazılır: uygulama hemen kapansa da hatırlanır.
+    function savePreferenceNow() {
+        if (initialized && !testing) { storeTimer.stop(); saveNow() }
+    }
+
+    // Ana sayfanın gizlilik ayarları
+    property var homeSections: ({ "continue": true, "tabs": true, "bookmarks": true, "layouts": true })
+    property var hiddenContinue: []
+    property bool shareTabs: true
+    function setHomeSection(name, shown) {
+        const copy = Object.assign({}, homeSections)
+        copy[name] = shown
+        homeSections = copy
+        queueSave()
+    }
+    // ── Yer imi klasörleri ───────────────────────────────────────────────
+    // Klasörler yer imlerinin "folder" yolundan çıkar; boş açılan klasörler bookmarkFolders'ta durur.
+    property var bookmarkFolders: []
+    function cleanFolder(path) {
+        return (path || "").split("/").map(p => p.trim()).filter(p => p.length > 0).join("/")
+    }
+    readonly property var bookmarkFolderList: {
+        const set = {}
+        const add = f => {
+            const parts = cleanFolder(f).split("/").filter(p => p)
+            for (let i = 1; i <= parts.length; i++) set[parts.slice(0, i).join("/")] = true
+        }
+        for (const b of bookmarksList) add(b.folder || "")
+        for (const f of bookmarkFolders) add(f)
+        return Object.keys(set).sort((a, b) => a.localeCompare(b, "tr"))
+    }
+    function createBookmarkFolder(path) {
+        path = cleanFolder(path)
+        if (!path || bookmarkFolderList.includes(path)) return path
+        bookmarkFolders = bookmarkFolders.concat(path)
+        queueSave()
+        return path
+    }
+    function forgetEmptyFolders() {
+        // İçine yer imi giren klasör artık yer imlerinden çıkar; ayrıca tutmaya gerek yok.
+        const used = {}
+        for (const b of bookmarksList) used[b.folder || ""] = true
+        const keep = bookmarkFolders.filter(f => !Object.keys(used).some(u => u === f || u.startsWith(f + "/")))
+        if (keep.length !== bookmarkFolders.length) { bookmarkFolders = keep; queueSave() }
+    }
+    function renameBookmarkFolder(from, to) {
+        from = cleanFolder(from); to = cleanFolder(to)
+        if (!from || !to || from === to) return
+        if (to.startsWith(from + "/")) { showToast("Klasör kendi içine taşınamaz"); return }
+        browser.bookmark_folder_rename(from, to)
+        bookmarkFolders = bookmarkFolders.map(f => f === from || f.startsWith(from + "/") ? to + f.slice(from.length) : f)
+        queueSave()
+        refreshBookmarks()
+    }
+    function deleteBookmarkFolder(path) {
+        path = cleanFolder(path)
+        if (!path) return
+        const n = browser.bookmark_folder_delete(path)
+        bookmarkFolders = bookmarkFolders.filter(f => f !== path && !f.startsWith(path + "/"))
+        queueSave()
+        refreshBookmarks()
+        showToast(n > 0 ? "Klasör ve içindeki " + n + " yer imi silindi" : "Klasör silindi")
+    }
+    function updateBookmark(url, title, folder) {
+        browser.bookmark_update(url, title, cleanFolder(folder))
+        refreshBookmarks()
+        forgetEmptyFolders()
+    }
+    function reorderBookmarks(folder, urls) {
+        browser.bookmarks_reorder(cleanFolder(folder), JSON.stringify(urls))
+        refreshBookmarks()
+    }
+    function removeBookmark(url) {
+        browser.bookmark_remove(url)
+        refreshBookmarks()
+    }
+    function editBookmark(b) { bookmarkEditor.openFor("edit", b, b.folder || "") }
+    function newBookmarkFolder(parent) { bookmarkEditor.openFor("folder", null, parent || "") }
+    function editBookmarkFolder(path) { bookmarkEditor.openFor("rename", null, path) }
+    function confirmDeleteBookmarkFolder(path) { folderDeleteDialog.path = path; folderDeleteDialog.open() }
+
+    function hideContinue(url) {
+        if (hiddenContinue.includes(url)) return
+        hiddenContinue = hiddenContinue.concat(url)
+        queueSave()
+    }
 
     function saveNow() {
         if (!testing) {
@@ -1390,6 +1543,7 @@ ApplicationWindow {
                 tabPreviews: tabPreviews,
                 sleepTabs: sleepTabs,
                 panelOpen: panelOpen,
+                focusPanelOpen: focusPanelOpen,
                 pinnedCount: pinCount,
                 activeSpace: activeSpace,
                 spaces: spaces,
@@ -1407,10 +1561,14 @@ ApplicationWindow {
                 downloadConnections: downloadConnections,
                 maxLiveTabs: maxLiveTabs,
                 searchEngine: searchEngine,
-                hiddenShortcuts: hiddenShortcuts
+                hiddenShortcuts: hiddenShortcuts,
+                homeSections: homeSections,
+                hiddenContinue: hiddenContinue,
+                bookmarkFolders: bookmarkFolders,
+                shareTabs: shareTabs
             }))
             // Akış: diğer cihazlar "kaldığın yerden devam et" için açık sekmeleri görür.
-            browser.flow_set_local_tabs(JSON.stringify(persistent.filter(p => p.address)
+            browser.flow_set_local_tabs(JSON.stringify(!shareTabs ? [] : persistent.filter(p => p.address)
                 .sort((a, b) => b.lastActiveMs - a.lastActiveMs)
                 .map(p => ({ url: p.address, title: p.caption }))))
         }
@@ -1418,7 +1576,8 @@ ApplicationWindow {
 
     function restoreSession() {
         const state = testing ? {} : JSON.parse(browser.restore())
-        themeMode = ["system", "dark", "light"].includes(state.themeMode) ? state.themeMode :
+        themeMode = ["system", "dark", "light"].includes(state.themeMode) ||
+                    plainThemes.some(item => item.value === state.themeMode) ? state.themeMode :
                     state.dark === true ? "dark" : state.dark === false ? "light" : "system"
         browserLayout = state.browserLayout === "focus" ? "focus" : "classic"
         customWallpaper = state.wallpaper || ""
@@ -1428,6 +1587,7 @@ ApplicationWindow {
         tabPreviews = state.tabPreviews !== false
         sleepTabs = state.sleepTabs !== false
         panelOpen = state.panelOpen !== false
+        focusPanelOpen = state.focusPanelOpen === true
         workspaces = state.workspaces || []
         customShortcuts = state.shortcuts || []
         homeImage = state.homeImage || ""
@@ -1438,6 +1598,10 @@ ApplicationWindow {
         downloadConnections = state.downloadConnections || 8
         maxLiveTabs = state.maxLiveTabs || 12
         hiddenShortcuts = state.hiddenShortcuts || []
+        homeSections = Object.assign({ "continue": true, "tabs": true, "bookmarks": true, "layouts": true }, state.homeSections || {})
+        hiddenContinue = state.hiddenContinue || []
+        bookmarkFolders = state.bookmarkFolders || []
+        shareTabs = state.shareTabs !== false
         searchEngine = state.searchEngine || "google"
         browser.set_search_engine(searchEngine)
         browser.dl_set_connections(downloadConnections)
@@ -1572,6 +1736,8 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+Shift+N"; onActivated: window.addTab("", true, false, true) }
     Shortcut { sequence: "Ctrl+W"; onActivated: window.closeTab(window.active) }
     Shortcut { sequence: "Ctrl+Shift+T"; onActivated: window.reopenClosedTab() }
+    Shortcut { sequence: "Ctrl+Shift+Y"; onActivated: window.translatePage(window.active) }
+    Shortcut { sequence: "Ctrl+U"; onActivated: if (window.active && /^https?:/.test(window.active.address)) window.addTab("view-source:" + window.active.address, true, false, window.active.incognito) }
     Shortcut { sequence: "Ctrl+,"; enabled: !window.fullScreenPage; onActivated: { window.settingsSection = ""; window.settingsOpen = !window.settingsOpen } }
     Shortcut { sequence: "Ctrl+Shift+O"; onActivated: window.openBookmarks() }
     Shortcut { sequence: "Ctrl+Shift+F"; onActivated: window.toggleFocusLayout() }
@@ -1828,9 +1994,9 @@ ApplicationWindow {
         anchors.fill: parent
         gradient: Gradient {
             orientation: Gradient.Horizontal
-            GradientStop { position: 0.0; color: window.wallpaperTint(0) }
-            GradientStop { position: 0.48; color: window.wallpaperTint(1) }
-            GradientStop { position: 1.0; color: window.wallpaperTint(2) }
+            GradientStop { position: 0.0; color: window.themeTone ? ink.canvas : window.wallpaperTint(0) }
+            GradientStop { position: 0.48; color: window.themeTone ? ink.canvas : window.wallpaperTint(1) }
+            GradientStop { position: 1.0; color: window.themeTone ? ink.canvas : window.wallpaperTint(2) }
         }
     }
 
@@ -1838,8 +2004,8 @@ ApplicationWindow {
     // visible through the chrome without a window-sized blur render target.
     Image {
         anchors.fill: parent
-        source: window.micaImage
-        visible: status === Image.Ready
+        source: window.themeTone ? "" : window.micaImage
+        visible: status === Image.Ready && !window.themeTone
         fillMode: Image.PreserveAspectCrop
         asynchronous: true
         sourceSize: Qt.size(36, 24)
@@ -2025,6 +2191,79 @@ ApplicationWindow {
                 window.bgTab = null
                 if (mouse.button === Qt.LeftButton && tab && window.tabs.indexOf(tab) >= 0)
                     window.selectPage(tab)
+            }
+        }
+    }
+
+    // Odak düzeninde şifre kaydetme sorusu: üst çubuk gizli olduğundan sağ üstte yüzen kart.
+    Rectangle {
+        id: vaultCard
+        z: 25
+        readonly property bool shown: window.pendingSave !== null && window.focusLayout && !window.fullScreenPage
+        anchors.right: parent.right
+        anchors.rightMargin: 18
+        y: shown ? (window.chromeOpen ? browserChrome.y + browserChrome.height + 10 : 14) : -height - 20
+        opacity: shown ? 1 : 0
+        visible: opacity > 0.01
+        width: Math.min(400, parent.width - 36)
+        height: vaultCol.implicitHeight + 28
+        radius: 18
+        color: ink.focusChrome
+        border.color: ink.focusBorder
+        Behavior on opacity { NumberAnimation { duration: 180 } }
+        Behavior on y { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
+        ColumnLayout {
+            id: vaultCol
+            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14 }
+            spacing: 10
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 11
+                Rectangle {
+                    implicitWidth: 32; implicitHeight: 32; radius: 10
+                    color: ink.accentSoft
+                    Icon { anchors.centerIn: parent; name: "key"; size: 16; color: ink.accent }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 1
+                    Label {
+                        Layout.fillWidth: true
+                        text: window.pendingSave && window.pendingSave.action === "update" ? "Şifre güncellensin mi?" : "Şifre kaydedilsin mi?"
+                        color: ink.text; font.pixelSize: 13; font.weight: Font.DemiBold
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: window.pendingSave ? window.siteFor(window.pendingSave.origin) + " · " + window.pendingSave.username : ""
+                        color: ink.muted; font.pixelSize: 12
+                        elide: Text.ElideMiddle
+                    }
+                }
+                ControlButton { ink: ink; iconName: "close"; iconSize: 12; hint: "Kapat"; onClicked: window.pendingSave = null }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                CheckBox {
+                    id: vaultAutoLogin
+                    checked: !!(window.pendingSave && window.pendingSave.autoLogin)
+                    onToggled: if (window.pendingSave) window.pendingSave.autoLogin = checked
+                    contentItem: Label {
+                        leftPadding: vaultAutoLogin.indicator.width + 6
+                        text: "Otomatik giriş"
+                        color: ink.text
+                        font.pixelSize: 12
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+                Item { Layout.fillWidth: true }
+                ControlButton { ink: ink; text: "Asla"; hint: "Bu site için bir daha sorma"; onClicked: window.neverSavePending() }
+                ControlButton {
+                    ink: ink
+                    chosen: true
+                    text: window.pendingSave && window.pendingSave.action === "update" ? "Güncelle" : "Kaydet"
+                    onClicked: window.acceptPendingSave()
+                }
             }
         }
     }
@@ -2263,6 +2502,7 @@ ApplicationWindow {
                         Layout.fillHeight: true
                         ink: ink
                         tabs: window.visibleTabs
+                        hostWindow: window
                         activePage: window.active
                         primaryPage: window.primary
                         secondaryPage: window.secondary
@@ -2391,7 +2631,7 @@ ApplicationWindow {
             // Yer imleri çubuğu
             Rectangle {
                 id: bookmarkBar
-                visible: window.bookmarksBar && window.bookmarksList.length > 0 && !!window.active && !window.active.incognito
+                visible: window.bookmarksBar && window.bookmarkFolderList.length + window.bookmarksList.length > 0 && !!window.active && !window.active.incognito
                 color: window.focusLayout ? "transparent" : ink.toolbarBg
                 Layout.fillWidth: true
                 Layout.preferredHeight: visible ? 34 : 0
@@ -2411,26 +2651,196 @@ ApplicationWindow {
                     spacing: 2
 
                     Item {
+                        id: barArea
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         clip: true
+                        // Çubukta: önce en üst düzey klasörler (açılır liste), sonra çubuğun kendi yer imleri
+                        // (folder ""); yer imleri sürükleyerek sıralanır.
+                        readonly property var topFolders: window.bookmarkFolderList.filter(f => f.indexOf("/") < 0)
+                        readonly property var barItems: window.bookmarksList.filter(b => !(b.folder || "")).slice(0, 60)
+                        property int dragIndex: -1
+                        property real dragShift: 0
+                        property int dropIndex: -1
+
+                        function slotFor(centerX) {
+                            // Sürüklenen yer iminin ortası hangi düğmenin üstündeyse oraya
+                            let target = barItems.length - 1
+                            for (let i = 0; i < barRepeater.count; i++) {
+                                const it = barRepeater.itemAt(i)
+                                if (it && centerX < it.x + it.width / 2) { target = i; break }
+                            }
+                            return target
+                        }
+                        function drop(from, to) {
+                            if (from < 0 || to < 0 || from === to) return
+                            const urls = barItems.map(b => b.url)
+                            const moved = urls.splice(from, 1)[0]
+                            urls.splice(to, 0, moved)
+                            window.reorderBookmarks("", urls)
+                        }
+
                         Row {
+                            id: barRow
                             anchors.verticalCenter: parent.verticalCenter
                             spacing: 2
+
                             Repeater {
-                                model: window.bookmarksList.slice(0, 40)
+                                model: barArea.topFolders
                                 Button {
-                                    id: bmButton
+                                    id: folderButton
                                     required property var modelData
                                     flat: true
                                     hoverEnabled: true
                                     height: 28
                                     leftPadding: 8
                                     rightPadding: 9
-                                    ToolTip.visible: hovered
-                                    ToolTip.delay: 650
-                                    ToolTip.text: modelData.title + "\n" + modelData.url
-                                    background: Rectangle { radius: 8; color: bmButton.down ? ink.pressed : bmButton.hovered ? ink.hover : "transparent" }
+                                    background: Rectangle {
+                                        radius: 8
+                                        color: folderButton.down || folderPop.visible ? ink.pressed : folderButton.hovered ? ink.hover : "transparent"
+                                    }
+                                    contentItem: RowLayout {
+                                        spacing: 6
+                                        Icon { name: "folder"; size: 15; color: ink.accent }
+                                        Label {
+                                            text: folderButton.modelData
+                                            color: ink.text
+                                            font.pixelSize: 12
+                                            elide: Text.ElideRight
+                                            Layout.maximumWidth: 150
+                                        }
+                                    }
+                                    onClicked: folderPop.visible ? folderPop.close() : folderPop.open()
+                                    TapHandler {
+                                        acceptedButtons: Qt.RightButton
+                                        onTapped: folderMenu.popup()
+                                    }
+                                    GMenu {
+                                        id: folderMenu
+                                        GMenuItem { iconName: "plus"; text: "Hepsini yeni sekmelerde aç"; onTriggered: folderPop.openAll() }
+                                        GMenuItem { iconName: "bookmarks"; text: "Panelde göster"; onTriggered: window.openBookmarksAt(folderButton.modelData) }
+                                        GMenuSeparator {}
+                                        GMenuItem { iconName: "folder"; text: "Yeni klasör…"; onTriggered: window.newBookmarkFolder(folderButton.modelData) }
+                                        GMenuItem { iconName: "note"; text: "Yeniden adlandır / taşı…"; onTriggered: window.editBookmarkFolder(folderButton.modelData) }
+                                        GMenuItem { iconName: "trash"; text: "Klasörü sil…"; onTriggered: window.confirmDeleteBookmarkFolder(folderButton.modelData) }
+                                    }
+                                    Popup {
+                                        id: folderPop
+                                        y: folderButton.height + 4
+                                        width: 300
+                                        padding: 6
+                                        readonly property string path: folderButton.modelData
+                                        readonly property var subfolders: window.bookmarkFolderList.filter(f =>
+                                            f.startsWith(path + "/") && f.slice(path.length + 1).indexOf("/") < 0)
+                                        readonly property var items: window.bookmarksList.filter(b => (b.folder || "") === path)
+                                        function openAll() {
+                                            for (const b of window.bookmarksList)
+                                                if ((b.folder || "") === path || (b.folder || "").startsWith(path + "/"))
+                                                    window.addTab(b.url, false, false, false)
+                                        }
+                                        background: Rectangle {
+                                            radius: 14
+                                            color: ink.card
+                                            border.color: ink.border
+                                        }
+                                        contentItem: ListView {
+                                            implicitHeight: Math.min(420, contentHeight)
+                                            clip: true
+                                            boundsBehavior: Flickable.StopAtBounds
+                                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                                            model: folderPop.subfolders.map(f => ({ folder: f })).concat(folderPop.items)
+                                            delegate: Rectangle {
+                                                id: popRow
+                                                required property var modelData
+                                                readonly property bool isFolder: modelData.folder !== undefined && modelData.url === undefined
+                                                width: ListView.view.width
+                                                height: 32
+                                                radius: 8
+                                                color: popMouse.containsMouse ? ink.hover : "transparent"
+                                                RowLayout {
+                                                    anchors.fill: parent
+                                                    anchors.leftMargin: 8
+                                                    anchors.rightMargin: 8
+                                                    spacing: 8
+                                                    Icon { visible: popRow.isFolder; name: "folder"; size: 15; color: ink.accent }
+                                                    SiteIcon { visible: !popRow.isFolder; hostWindow: window; address: popRow.isFolder ? "" : popRow.modelData.url; size: 15 }
+                                                    Label {
+                                                        Layout.fillWidth: true
+                                                        text: popRow.isFolder ? popRow.modelData.folder.split("/").pop()
+                                                                              : (popRow.modelData.title || window.siteFor(popRow.modelData.url))
+                                                        color: ink.text
+                                                        font.pixelSize: 12
+                                                        elide: Text.ElideRight
+                                                    }
+                                                    Icon { visible: popRow.isFolder; name: "forward"; size: 12; color: ink.subtle }
+                                                }
+                                                MouseArea {
+                                                    id: popMouse
+                                                    anchors.fill: parent
+                                                    hoverEnabled: true
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
+                                                    onClicked: function(mouse) {
+                                                        if (popRow.isFolder) {
+                                                            folderPop.close()
+                                                            window.openBookmarksAt(popRow.modelData.folder)
+                                                        } else if (mouse.button === Qt.RightButton) {
+                                                            folderPop.close()
+                                                            window.editBookmark(popRow.modelData)
+                                                        } else if (mouse.button === Qt.MiddleButton) {
+                                                            window.addTab(popRow.modelData.url, false, false, false)
+                                                        } else {
+                                                            folderPop.close()
+                                                            window.go(window.active, popRow.modelData.url)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                visible: barArea.topFolders.length > 0 && barArea.barItems.length > 0
+                                width: 1; height: 16
+                                anchors.verticalCenter: parent.verticalCenter
+                                color: ink.hairline
+                            }
+
+                            Repeater {
+                                id: barRepeater
+                                model: barArea.barItems
+                                Button {
+                                    id: bmButton
+                                    required property var modelData
+                                    required property int index
+                                    readonly property bool dragging: barArea.dragIndex === index
+                                    flat: true
+                                    hoverEnabled: true
+                                    height: 28
+                                    leftPadding: 8
+                                    rightPadding: 9
+                                    z: dragging ? 10 : 0
+                                    opacity: dragging ? 0.85 : 1
+                                    transform: Translate { x: bmButton.dragging ? barArea.dragShift : 0 }
+                                    Tip {
+                                        visible: parent.hovered && !barDrag.active
+                                        text: bmButton.modelData.title + "\n" + bmButton.modelData.url
+                                        delay: 650
+                                    }
+                                    background: Rectangle {
+                                        radius: 8
+                                        color: bmButton.dragging ? ink.card : bmButton.down ? ink.pressed : bmButton.hovered ? ink.hover : "transparent"
+                                        border.color: bmButton.dragging ? ink.accent : "transparent"
+                                        // Bırakılacak yer: sol kenarda ince çizgi
+                                        Rectangle {
+                                            visible: barArea.dragIndex >= 0 && barArea.dropIndex === bmButton.index && !bmButton.dragging
+                                            x: barArea.dropIndex < barArea.dragIndex ? -2 : parent.width
+                                            width: 2; height: parent.height; radius: 1
+                                            color: ink.accent
+                                        }
+                                    }
                                     contentItem: RowLayout {
                                         spacing: 6
                                         SiteIcon { hostWindow: window; address: bmButton.modelData.url; size: 15 }
@@ -2443,6 +2853,31 @@ ApplicationWindow {
                                         }
                                     }
                                     onClicked: window.go(window.active, bmButton.modelData.url)
+                                    DragHandler {
+                                        id: barDrag
+                                        target: null
+                                        xAxis.enabled: true
+                                        yAxis.enabled: false
+                                        dragThreshold: 6
+                                        onActiveChanged: {
+                                            if (active) {
+                                                barArea.dragIndex = bmButton.index
+                                                barArea.dropIndex = bmButton.index
+                                                barArea.dragShift = 0
+                                            } else {
+                                                const from = barArea.dragIndex, to = barArea.dropIndex
+                                                barArea.dragIndex = -1
+                                                barArea.dropIndex = -1
+                                                barArea.dragShift = 0
+                                                barArea.drop(from, to)
+                                            }
+                                        }
+                                        onTranslationChanged: {
+                                            if (!active) return
+                                            barArea.dragShift = translation.x
+                                            barArea.dropIndex = barArea.slotFor(bmButton.x + bmButton.width / 2 + translation.x)
+                                        }
+                                    }
                                     TapHandler {
                                         acceptedButtons: Qt.MiddleButton
                                         onTapped: window.addTab(bmButton.modelData.url, false, false, false)
@@ -2451,13 +2886,15 @@ ApplicationWindow {
                                         acceptedButtons: Qt.RightButton
                                         onTapped: bmMenu.popup()
                                     }
-                                    Menu {
+                                    GMenu {
                                         id: bmMenu
-                                        MenuItem { text: "Yeni sekmede aç"; onTriggered: window.addTab(bmButton.modelData.url, true, false, false) }
-                                        MenuItem { text: "Yan yana aç"; onTriggered: window.openUrlInSplit(bmButton.modelData.url, false) }
-                                        MenuItem { text: "Akış'a gönder"; onTriggered: window.sendToFlow("link", bmButton.modelData.title, bmButton.modelData.url, "") }
-                                        MenuSeparator {}
-                                        MenuItem { text: "Yer imini sil"; onTriggered: { browser.bookmark_remove(bmButton.modelData.url); window.refreshBookmarks() } }
+                                        GMenuItem { iconName: "plus"; text: "Yeni sekmede aç"; onTriggered: window.addTab(bmButton.modelData.url, true, false, false) }
+                                        GMenuItem { iconName: "split"; text: "Yan yana aç"; onTriggered: window.openUrlInSplit(bmButton.modelData.url, false) }
+                                        GMenuItem { iconName: "flow"; text: "Akış'a gönder"; onTriggered: window.sendToFlow("link", bmButton.modelData.title, bmButton.modelData.url, "") }
+                                        GMenuSeparator {}
+                                        GMenuItem { iconName: "note"; text: "Düzenle / klasöre taşı…"; onTriggered: window.editBookmark(bmButton.modelData) }
+                                        GMenuItem { iconName: "folder"; text: "Yeni klasör…"; onTriggered: window.newBookmarkFolder("") }
+                                        GMenuItem { iconName: "trash"; text: "Yer imini sil"; onTriggered: window.removeBookmark(bmButton.modelData.url) }
                                     }
                                 }
                             }
@@ -2604,9 +3041,9 @@ ApplicationWindow {
             }
         }
 
-        // Şifre kaydet / güncelle cam çubuğu
+        // Şifre kaydet / güncelle cam çubuğu (klasik düzen; odak düzeninde yüzen kart çıkar)
         Rectangle {
-            visible: window.pendingSave !== null
+            visible: window.pendingSave !== null && !window.focusLayout
             Layout.fillWidth: true
             Layout.preferredHeight: visible ? 48 : 0
             color: ink.card
@@ -2817,6 +3254,34 @@ ApplicationWindow {
         ResizeHandle { anchors { right: parent.right; top: parent.top } width: window.resizeCorner; height: width; edges: Qt.TopEdge | Qt.RightEdge; cursorShape: Qt.SizeBDiagCursor }
         ResizeHandle { anchors { left: parent.left; bottom: parent.bottom } width: window.resizeCorner; height: width; edges: Qt.BottomEdge | Qt.LeftEdge; cursorShape: Qt.SizeBDiagCursor }
         ResizeHandle { anchors { right: parent.right; bottom: parent.bottom } width: window.resizeCorner; height: width; edges: Qt.BottomEdge | Qt.RightEdge; cursorShape: Qt.SizeFDiagCursor }
+    }
+
+    BookmarkEditor {
+        id: bookmarkEditor
+        hostWindow: window
+        ink: window.appearancePalette
+        anchors.centerIn: parent
+    }
+
+    Dialog {
+        id: folderDeleteDialog
+        property string path: ""
+        readonly property int count: window.bookmarksList.filter(b => (b.folder || "") === path ||
+                                                                       (b.folder || "").startsWith(path + "/")).length
+        title: "Klasör silinsin mi?"
+        anchors.centerIn: parent
+        modal: true
+        standardButtons: Dialog.Yes | Dialog.Cancel
+        background: Rectangle { color: ink.card; radius: 14; border.color: ink.border }
+        contentItem: Label {
+            width: 320
+            wrapMode: Text.WordWrap
+            color: ink.text
+            text: "“" + folderDeleteDialog.path.split("/").pop() + "” klasörü" +
+                  (folderDeleteDialog.count ? " ve içindeki " + folderDeleteDialog.count + " yer imi" : "") +
+                  " silinecek. Bu işlem geri alınamaz; senkronda öteki cihazlardan da silinir."
+        }
+        onAccepted: window.deleteBookmarkFolder(path)
     }
 
     Dialog {
@@ -3595,12 +4060,12 @@ ApplicationWindow {
                                 iconSize: 14
                                 hint: "Paylaş"
                                 onClicked: shareMenu.popup()
-                                Menu {
+                                GMenu {
                                     id: shareMenu
-                                    MenuItem { text: "⇄  Akış'a gönder (telefon / diğer bilgisayar)"; onTriggered: window.shareNote(modelData, "flow") }
-                                    MenuItem { text: "📋  Kaynakla birlikte kopyala"; onTriggered: window.shareNote(modelData, "copy") }
-                                    MenuItem { text: "✉  E-postayla gönder"; onTriggered: window.shareNote(modelData, "mail") }
-                                    MenuItem { text: "⤓  Markdown dosyası olarak kaydet"; onTriggered: window.shareNote(modelData, "markdown") }
+                                    GMenuItem { iconName: "flow"; text: "Akış'a gönder (telefon / öteki bilgisayar)"; onTriggered: window.shareNote(modelData, "flow") }
+                                    GMenuItem { iconName: "copy"; text: "Kaynakla birlikte kopyala"; onTriggered: window.shareNote(modelData, "copy") }
+                                    GMenuItem { iconName: "mail"; text: "E-postayla gönder"; onTriggered: window.shareNote(modelData, "mail") }
+                                    GMenuItem { iconName: "download"; text: "Markdown dosyası olarak kaydet"; onTriggered: window.shareNote(modelData, "markdown") }
                                 }
                             }
                             ControlButton {

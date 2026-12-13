@@ -26,12 +26,9 @@ Item {
     property string previewAddress: ""
     property bool previewPending: false
 
-    onAddressChanged: {
-        preview = null
-        previewAddress = ""
-    }
-
-    readonly property url previewUrl: preview && previewAddress === address ? preview.url : ""
+    property double previewAt: 0
+    // Adres değişse de (SPA siteler) son önizleme gösterilir; görünürken düzenli yenilenir.
+    readonly property url previewUrl: preview ? preview.url : ""
     readonly property url iconUrl: web.item && web.item.icon.toString() !== "" ? web.item.icon :
                                    (address && !incognito ? hostWindow.faviconSource(address) : "")
     // Belleği boşaltılmamış (çalışan) bir web görünümü var mı?
@@ -136,15 +133,17 @@ Item {
     }
 
     function capturePreview() {
-        if (!hostWindow.tabPreviews || authTab || !visible || loading ||
-            !web.item || web.item.width < 240 || previewPending || previewAddress === address)
+        if (!hostWindow.tabPreviews || authTab || !visible || home ||
+            !web.item || web.item.width < 240 || previewPending ||
+            (previewAddress === address && Date.now() - previewAt < 8000))
             return
         const snapAddress = address
         previewPending = web.item.grabToImage(function(result) {
             page.previewPending = false
-            if (page.address === snapAddress) {
+            if (result && result.url.toString() !== "") {
                 page.preview = result
                 page.previewAddress = snapAddress
+                page.previewAt = Date.now()
             }
         }, Qt.size(320, 180))
     }
@@ -154,6 +153,14 @@ Item {
         interval: 440
         onTriggered: page.capturePreview()
     }
+    // Görünen sekmenin önizlemesi sayfa içinde gezindikçe güncel kalsın.
+    Timer {
+        interval: 15000
+        repeat: true
+        running: page.visible && !page.home && page.hostWindow.tabPreviews && Qt.application.state === Qt.ApplicationActive
+        onTriggered: if (!page.loading) page.capturePreview()
+    }
+    onAddressChanged: if (visible && !home && hostWindow.tabPreviews) thumbnailTimer.restart()
 
     SplitView {
         anchors.fill: parent
@@ -277,9 +284,14 @@ Item {
                     pageContextMenu.selectedText = request.selectedText || ""
                     pageContextMenu.linkUrl = request.linkUrl ? request.linkUrl.toString() : ""
                     pageContextMenu.mediaUrl = request.mediaUrl ? request.mediaUrl.toString() : ""
+                    pageContextMenu.editable = request.isContentEditable
+                    pageContextMenu.editFlags = request.editFlags
                     pageContextMenu.mediaKind = request.mediaType === ContextMenuRequest.MediaTypeVideo ? "video" :
                                                 request.mediaType === ContextMenuRequest.MediaTypeAudio ? "audio" :
                                                 request.mediaType === ContextMenuRequest.MediaTypeImage ? "image" : ""
+                    const devices = page.hostWindow.otherDevices.length > 0 && !page.incognito
+                    pageContextMenu.showSubMenu(linkSendMenu, devices && /^https?:/.test(pageContextMenu.linkUrl))
+                    pageContextMenu.showSubMenu(pageSendMenu, devices && !page.home)
                     pageContextMenu.popup(request.position.x, request.position.y)
                 }
                 onUrlChanged: {
@@ -355,129 +367,239 @@ Item {
         }
     }
 
-    // Sağ tık bağlam menüsü (Alıntı alma, Not alma, Yan yana aç, DevTools)
-    Menu {
+    // Sağ tık bağlam menüsü: düzenleme · seçili metin · bağlantı · resim/medya · sayfa
+    function webAction(action) { if (web.item) web.item.triggerWebAction(action) }
+    function encode(text) { return encodeURIComponent(text) }
+
+    GMenu {
         id: pageContextMenu
+        ink: page.ink
         property string selectedText: ""
         property string linkUrl: ""
         property string mediaUrl: ""
         property string mediaKind: ""
+        property bool editable: false
+        property int editFlags: 0
+        readonly property bool hasText: selectedText !== ""
+        readonly property bool hasLink: linkUrl !== ""
+        readonly property bool webLink: /^https?:/.test(linkUrl)
+        readonly property bool isImage: mediaKind === "image" && /^(https?|data|blob):/.test(mediaUrl)
         readonly property bool mediaDownloadable: mediaKind !== "" && /^https?:/.test(mediaUrl)
+        readonly property bool pageOnly: !hasText && !hasLink && mediaKind === "" && !editable
+        readonly property string shortText: selectedText.length > 28 ? selectedText.slice(0, 26).trim() + "…" : selectedText
 
-        background: Rectangle {
-            implicitWidth: 236
-            radius: 12
-            color: page.ink.card
-            border.color: page.ink.border
+        // ── Sayfa gezinme: üstte tek sıra simge ─────────────────────────────
+        MenuItem {
+            id: navRow
+            visible: pageContextMenu.pageOnly
+            height: visible ? 40 : 0
+            enabled: false
+            background: null
+            contentItem: Row {
+                spacing: 4
+                Repeater {
+                    model: [
+                        { icon: "back", tip: "Geri (Alt+←)", on: page.canGoBack, act: () => page.goBack() },
+                        { icon: "forward", tip: "İleri (Alt+→)", on: page.canGoForward, act: () => page.goForward() },
+                        { icon: "reload", tip: "Yenile (F5)", on: true, act: () => page.reload() },
+                        { icon: "star", tip: "Yer imi (Ctrl+D)", on: !page.home, act: () => page.hostWindow.toggleActiveBookmark() }
+                    ]
+                    ControlButton {
+                        required property var modelData
+                        ink: page.ink
+                        enabled: modelData.on
+                        iconName: modelData.icon
+                        iconSize: 16
+                        hint: modelData.tip
+                        implicitWidth: 50
+                        implicitHeight: 34
+                        onClicked: { pageContextMenu.close(); modelData.act() }
+                    }
+                }
+            }
         }
+        GMenuSeparator { visible: pageContextMenu.pageOnly }
 
-        MenuItem {
-            visible: pageContextMenu.selectedText !== ""
-            height: visible ? implicitHeight : 0
-            text: "📝  Alıntı olarak kaydet"
-            onTriggered: page.hostWindow.saveQuoteInstant(page.address, page.caption, pageContextMenu.selectedText)
+        // ── Düzenlenebilir alan ─────────────────────────────────────────────
+        GMenuItem {
+            visible: pageContextMenu.editable
+            iconName: "back"; text: "Geri al"; shortcut: "Ctrl+Z"
+            enabled: pageContextMenu.editFlags & ContextMenuRequest.CanUndo
+            onTriggered: page.webAction(WebEngineView.Undo)
         }
-        MenuItem {
-            visible: pageContextMenu.selectedText !== ""
-            height: visible ? implicitHeight : 0
-            text: "✏  Alıntıya not ekle…"
-            onTriggered: page.hostWindow.openNoteDialog(page.address, page.caption, pageContextMenu.selectedText)
+        GMenuItem {
+            visible: pageContextMenu.editable
+            iconName: "forward"; text: "Yinele"; shortcut: "Ctrl+Shift+Z"
+            enabled: pageContextMenu.editFlags & ContextMenuRequest.CanRedo
+            onTriggered: page.webAction(WebEngineView.Redo)
         }
-        MenuItem {
-            visible: pageContextMenu.selectedText !== ""
-            height: visible ? implicitHeight : 0
-            text: "⌕  Gezer'de ara"
-            onTriggered: page.hostWindow.addTab(page.hostWindow.resolveDestination(pageContextMenu.selectedText), true, false, page.incognito)
+        GMenuSeparator { visible: pageContextMenu.editable }
+        GMenuItem {
+            visible: pageContextMenu.editable
+            iconName: "close"; text: "Kes"; shortcut: "Ctrl+X"
+            enabled: pageContextMenu.editFlags & ContextMenuRequest.CanCut
+            onTriggered: page.webAction(WebEngineView.Cut)
         }
-        MenuItem {
-            visible: pageContextMenu.selectedText !== ""
-            height: visible ? implicitHeight : 0
-            text: "📋  Kopyala"
+        GMenuItem {
+            visible: pageContextMenu.editable || pageContextMenu.hasText
+            iconName: "copy"; text: "Kopyala"; shortcut: "Ctrl+C"
+            enabled: pageContextMenu.hasText
             onTriggered: page.hostWindow.copyText(pageContextMenu.selectedText)
         }
-        MenuItem {
-            visible: pageContextMenu.selectedText !== "" && !page.incognito
-            height: visible ? implicitHeight : 0
-            text: "⇄  Alıntıyı Akış'a gönder"
+        GMenuItem {
+            visible: pageContextMenu.editable
+            iconName: "note"; text: "Yapıştır"; shortcut: "Ctrl+V"
+            enabled: pageContextMenu.editFlags & ContextMenuRequest.CanPaste
+            onTriggered: page.webAction(WebEngineView.Paste)
+        }
+        GMenuItem {
+            visible: pageContextMenu.editable
+            iconName: "note"; text: "Biçimsiz yapıştır"; shortcut: "Ctrl+Shift+V"
+            enabled: pageContextMenu.editFlags & ContextMenuRequest.CanPaste
+            onTriggered: page.webAction(WebEngineView.PasteAndMatchStyle)
+        }
+        GMenuItem {
+            visible: pageContextMenu.editable
+            iconName: "check"; text: "Tümünü seç"; shortcut: "Ctrl+A"
+            onTriggered: page.webAction(WebEngineView.SelectAll)
+        }
+        GMenuSeparator { visible: pageContextMenu.editable && pageContextMenu.hasText }
+
+        // ── Seçili metin ────────────────────────────────────────────────────
+        GMenuItem {
+            visible: pageContextMenu.hasText
+            iconName: "search"
+            text: "“" + pageContextMenu.shortText + "” için ara"
+            onTriggered: page.hostWindow.addTab(page.hostWindow.resolveDestination(pageContextMenu.selectedText), true, false, page.incognito)
+        }
+        GMenuItem {
+            visible: pageContextMenu.hasText
+            iconName: "globe"; text: "Türkçeye çevir"
+            onTriggered: page.hostWindow.addTab("https://translate.google.com/?sl=auto&tl=tr&op=translate&text=" + page.encode(pageContextMenu.selectedText), true, false, page.incognito)
+        }
+        GMenuItem {
+            visible: pageContextMenu.hasText
+            iconName: "note"; text: "Alıntı olarak kaydet"
+            onTriggered: page.hostWindow.saveQuoteInstant(page.address, page.caption, pageContextMenu.selectedText)
+        }
+        GMenuItem {
+            visible: pageContextMenu.hasText
+            iconName: "note"; text: "Alıntıya not ekle…"
+            onTriggered: page.hostWindow.openNoteDialog(page.address, page.caption, pageContextMenu.selectedText)
+        }
+        GMenuItem {
+            visible: pageContextMenu.hasText && !page.incognito
+            iconName: "flow"; text: "Akış'a gönder"
             onTriggered: page.hostWindow.sendToFlow("quote", page.caption, page.address, pageContextMenu.selectedText)
         }
-        MenuSeparator {
-            visible: pageContextMenu.selectedText !== ""
-            height: visible ? implicitHeight : 0
-        }
+        GMenuSeparator { visible: pageContextMenu.hasText }
 
-        MenuItem {
-            visible: pageContextMenu.linkUrl !== ""
-            height: visible ? implicitHeight : 0
-            text: "↗  Bağlantıyı yeni sekmede aç"
+        // ── Bağlantı ────────────────────────────────────────────────────────
+        GMenuItem {
+            visible: pageContextMenu.hasLink
+            iconName: "plus"; text: "Yeni sekmede aç"
             onTriggered: page.hostWindow.addTab(pageContextMenu.linkUrl, true, false, page.incognito)
         }
-        MenuItem {
-            visible: pageContextMenu.linkUrl !== ""
-            height: visible ? implicitHeight : 0
-            text: "◫  Bağlantıyı yan yana aç"
+        GMenuItem {
+            visible: pageContextMenu.hasLink
+            iconName: "plus"; text: "Arka planda aç"; shortcut: "Orta tık"
+            onTriggered: page.hostWindow.addTab(pageContextMenu.linkUrl, false, false, page.incognito)
+        }
+        GMenuItem {
+            visible: pageContextMenu.hasLink
+            iconName: "split"; text: "Yan yana aç"
             onTriggered: page.hostWindow.openUrlInSplit(pageContextMenu.linkUrl, page.incognito)
         }
-        MenuItem {
-            visible: pageContextMenu.linkUrl !== ""
-            height: visible ? implicitHeight : 0
-            text: "🔗  Bağlantı adresini kopyala"
+        GMenuItem {
+            visible: pageContextMenu.hasLink && !page.incognito
+            iconName: "incognito"; text: "Gizli sekmede aç"
+            onTriggered: page.hostWindow.addTab(pageContextMenu.linkUrl, true, false, true)
+        }
+        GMenu {
+            id: linkSendMenu
+            title: "Bağlantıyı cihazda aç"
+            enabled: pageContextMenu.webLink && !page.incognito && page.hostWindow.otherDevices.length > 0
+            Instantiator {
+                model: page.hostWindow.otherDevices
+                delegate: GMenuItem {
+                    required property var modelData
+                    iconName: modelData.platform === "android" ? "phone" : "monitor"
+                    text: modelData.name
+                    onTriggered: page.hostWindow.sendLinkToDevice(pageContextMenu.linkUrl, "", modelData.id)
+                }
+                onObjectAdded: (index, object) => linkSendMenu.insertItem(index, object)
+                onObjectRemoved: (index, object) => linkSendMenu.removeItem(object)
+            }
+        }
+        GMenuItem {
+            visible: pageContextMenu.hasLink
+            iconName: "link"; text: "Bağlantı adresini kopyala"
             onTriggered: page.hostWindow.copyText(pageContextMenu.linkUrl)
         }
-        MenuItem {
-            visible: pageContextMenu.linkUrl !== "" && /^https?:/.test(pageContextMenu.linkUrl)
-            height: visible ? implicitHeight : 0
-            text: "⤓  Bağlantıyı Gezer ile indir"
+        GMenuItem {
+            visible: pageContextMenu.webLink
+            iconName: "download"; text: "Bağlantıyı indir"
             onTriggered: page.hostWindow.fastDownload(pageContextMenu.linkUrl, "", page)
         }
-        MenuItem {
-            visible: pageContextMenu.linkUrl !== "" && !page.incognito
-            height: visible ? implicitHeight : 0
-            text: "⇄  Bağlantıyı Akış'a gönder"
+        GMenuItem {
+            visible: pageContextMenu.webLink && !page.incognito
+            iconName: "flow"; text: "Bağlantıyı Akış'a gönder"
             onTriggered: page.hostWindow.sendToFlow("link", "", pageContextMenu.linkUrl, "")
         }
-        MenuItem {
+        GMenuSeparator { visible: pageContextMenu.hasLink }
+
+        // ── Resim / medya ───────────────────────────────────────────────────
+        GMenuItem {
+            visible: pageContextMenu.isImage
+            iconName: "image"; text: "Resmi yeni sekmede aç"
+            onTriggered: page.hostWindow.addTab(pageContextMenu.mediaUrl, true, false, page.incognito)
+        }
+        GMenuItem {
+            visible: pageContextMenu.isImage
+            iconName: "copy"; text: "Resmi kopyala"
+            onTriggered: page.webAction(WebEngineView.CopyImageToClipboard)
+        }
+        GMenuItem {
+            visible: pageContextMenu.mediaKind !== ""
+            iconName: "link"; text: pageContextMenu.isImage ? "Resim adresini kopyala" : "Medya adresini kopyala"
+            onTriggered: page.hostWindow.copyText(pageContextMenu.mediaUrl)
+        }
+        GMenuItem {
+            visible: pageContextMenu.isImage && /^https?:/.test(pageContextMenu.mediaUrl)
+            iconName: "search"; text: "Resmi Google Lens ile ara"
+            onTriggered: page.hostWindow.addTab("https://lens.google.com/uploadbyurl?url=" + page.encode(pageContextMenu.mediaUrl), true, false, page.incognito)
+        }
+        GMenuItem {
             visible: pageContextMenu.mediaDownloadable
-            height: visible ? implicitHeight : 0
-            text: pageContextMenu.mediaKind === "video" ? "🎬  Videoyu indir" :
-                  pageContextMenu.mediaKind === "audio" ? "🎵  Sesi indir" : "🖼  Resmi indir"
+            iconName: "download"
+            text: pageContextMenu.mediaKind === "video" ? "Videoyu indir" :
+                  pageContextMenu.mediaKind === "audio" ? "Sesi indir" : "Resmi indir"
             onTriggered: page.hostWindow.fastDownload(pageContextMenu.mediaUrl, "", page)
         }
-        MenuSeparator {
-            visible: pageContextMenu.mediaDownloadable
-            height: visible ? implicitHeight : 0
-        }
-        MenuSeparator {
-            visible: pageContextMenu.linkUrl !== ""
-            height: visible ? implicitHeight : 0
-        }
+        GMenuSeparator { visible: pageContextMenu.mediaKind !== "" }
 
-        MenuItem { text: "←  Geri"; enabled: page.canGoBack; onTriggered: page.goBack() }
-        MenuItem { text: "→  İleri"; enabled: page.canGoForward; onTriggered: page.goForward() }
-        MenuItem { text: "↻  Yenile"; onTriggered: page.reload() }
-        MenuSeparator {}
-        MenuItem {
-            text: "★  Yer imlerine ekle / kaldır"
-            onTriggered: page.hostWindow.toggleActiveBookmark()
+        // ── Sayfa ───────────────────────────────────────────────────────────
+        GMenuItem {
+            visible: !pageContextMenu.pageOnly
+            iconName: "back"; text: "Geri"; shortcut: "Alt+←"
+            enabled: page.canGoBack
+            onTriggered: page.goBack()
         }
-        MenuItem {
-            text: "🗒  Bu sayfaya not ekle…"
-            onTriggered: page.hostWindow.openNoteDialog(page.address, page.caption, "")
+        GMenuItem {
+            visible: !pageContextMenu.pageOnly
+            iconName: "reload"; text: "Yenile"; shortcut: "F5"
+            onTriggered: page.reload()
         }
-        MenuItem {
-            visible: !page.incognito
-            height: visible ? implicitHeight : 0
-            text: "⇄  Sayfayı Akış'a gönder"
-            onTriggered: page.hostWindow.sendPageToFlow(page, "*")
-        }
-        Menu {
+        GMenuSeparator { visible: !pageContextMenu.pageOnly }
+        GMenu {
             id: pageSendMenu
-            title: "📱  Cihazda aç"
+            title: "Sayfayı cihazda aç"
             enabled: !page.incognito && !page.home && page.hostWindow.otherDevices.length > 0
             Instantiator {
                 model: page.hostWindow.otherDevices
-                delegate: MenuItem {
+                delegate: GMenuItem {
                     required property var modelData
+                    iconName: modelData.platform === "android" ? "phone" : "monitor"
                     text: modelData.name
                     onTriggered: page.hostWindow.sendTabToDevice(page, modelData.id)
                 }
@@ -485,20 +607,50 @@ Item {
                 onObjectRemoved: (index, object) => pageSendMenu.removeItem(object)
             }
         }
-        MenuItem {
-            text: "📖  Okuma modu"
+        GMenuItem {
+            visible: !page.incognito
+            iconName: "flow"; text: "Sayfayı Akış'a gönder"
+            onTriggered: page.hostWindow.sendPageToFlow(page, "*")
+        }
+        GMenuItem {
+            iconName: "link"; text: "Sayfa adresini kopyala"
+            enabled: !page.home
+            onTriggered: page.hostWindow.copyText(page.address)
+        }
+        GMenuItem {
+            iconName: "note"; text: "Bu sayfaya not ekle…"
+            onTriggered: page.hostWindow.openNoteDialog(page.address, page.caption, "")
+        }
+        GMenuSeparator {}
+        GMenuItem {
+            iconName: "reader"; text: "Okuma modu"
             onTriggered: page.toggleReaderMode()
         }
-        MenuItem {
-            text: "📄  PDF olarak kaydet (Ctrl+P)"
-            onTriggered: page.hostWindow.saveActivePageAsPdf()
+        GMenuItem {
+            iconName: "globe"
+            text: page.hostWindow.isTranslated(page.address) ? "Orijinal dile dön" : "Sayfayı Türkçeye çevir"
+            shortcut: "Ctrl+Shift+Y"
+            enabled: /^https?:/.test(page.address)
+            onTriggered: page.hostWindow.translatePage(page)
         }
-        MenuItem {
-            text: "🔎  Sayfada bul (Ctrl+F)"
+        GMenuItem {
+            iconName: "search"; text: "Sayfada bul"; shortcut: "Ctrl+F"
             onTriggered: page.hostWindow.openFindBar()
         }
-        MenuItem {
-            text: page.devToolsOpen ? "⚙  Öğeyi incelemeyi kapat (F12)" : "⚙  Öğeyi incele (F12)"
+        GMenuItem {
+            iconName: "pdf"; text: "PDF olarak kaydet"; shortcut: "Ctrl+P"
+            onTriggered: page.hostWindow.saveActivePageAsPdf()
+        }
+        GMenuSeparator {}
+        GMenuItem {
+            iconName: "file"; text: "Sayfa kaynağını görüntüle"; shortcut: "Ctrl+U"
+            enabled: /^https?:/.test(page.address)
+            onTriggered: page.hostWindow.addTab("view-source:" + page.address, true, false, page.incognito)
+        }
+        GMenuItem {
+            iconName: "settings"
+            text: page.devToolsOpen ? "Öğe incelemeyi kapat" : "Öğeyi incele"
+            shortcut: "F12"
             onTriggered: page.toggleDevTools()
         }
     }

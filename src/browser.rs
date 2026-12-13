@@ -190,6 +190,14 @@ mod ffi {
         #[qinvokable]
         fn bookmark_remove(self: Pin<&mut Browser>, url: &QString) -> bool;
         #[qinvokable]
+        fn bookmark_update(self: Pin<&mut Browser>, url: &QString, title: &QString, folder: &QString) -> bool;
+        #[qinvokable]
+        fn bookmarks_reorder(self: Pin<&mut Browser>, folder: &QString, urls_json: &QString) -> bool;
+        #[qinvokable]
+        fn bookmark_folder_rename(self: Pin<&mut Browser>, from: &QString, to: &QString) -> bool;
+        #[qinvokable]
+        fn bookmark_folder_delete(self: Pin<&mut Browser>, path: &QString) -> i32;
+        #[qinvokable]
         fn bookmarks_import_file(self: Pin<&mut Browser>, file_url: &QString) -> i32;
         #[qinvokable]
         fn history_list(self: &Browser, query: &QString) -> QString;
@@ -355,6 +363,8 @@ struct Session {
     sleep_tabs: Option<bool>,
     #[serde(rename = "panelOpen")]
     panel_open: Option<bool>,
+    #[serde(rename = "focusPanelOpen", skip_serializing_if = "Option::is_none")]
+    focus_panel_open: Option<bool>,
     current: usize,
     #[serde(rename = "pinnedCount")]
     pinned_count: usize,
@@ -385,6 +395,18 @@ struct Session {
     search_engine: String,
     #[serde(rename = "hiddenShortcuts")]
     hidden_shortcuts: Vec<String>,
+    /// Ana sayfa bölümleri: {"continue": bool, "tabs": bool, "bookmarks": bool, "layouts": bool}
+    #[serde(rename = "homeSections", skip_serializing_if = "Option::is_none")]
+    home_sections: Option<serde_json::Map<String, serde_json::Value>>,
+    /// Ana sayfadaki "diğer cihazlarda kaldığın yer"den gizlenen adresler
+    #[serde(rename = "hiddenContinue")]
+    hidden_continue: Vec<String>,
+    /// Henüz içinde yer imi olmayan, kullanıcının açtığı klasörler ("Yer işareti çubuğu/Hukuk").
+    #[serde(rename = "bookmarkFolders")]
+    bookmark_folders: Vec<String>,
+    /// Açık sekmeler eşleşmiş cihazlarda "kaldığın yer" olarak görünsün mü
+    #[serde(rename = "shareTabs", skip_serializing_if = "Option::is_none")]
+    share_tabs: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -565,6 +587,14 @@ impl Session {
         }
         self.hidden_shortcuts.retain(|a| is_web(a));
         self.hidden_shortcuts.truncate(20);
+        self.hidden_continue.retain(|a| is_web(a));
+        let keep = self.hidden_continue.len().saturating_sub(200);
+        self.hidden_continue.drain(..keep);
+        self.bookmark_folders.retain(|f| !f.trim().is_empty() && f.len() < 300);
+        self.bookmark_folders.truncate(200);
+        if let Some(map) = self.home_sections.as_mut() {
+            map.retain(|k, v| matches!(k.as_str(), "continue" | "tabs" | "bookmarks" | "layouts") && v.is_boolean());
+        }
         self.urls.truncate(100);
         for url in &mut self.urls {
             if !is_web(url) {
@@ -610,7 +640,7 @@ fn session_path() -> Option<PathBuf> {
     Some(config_dir()?.join("session.json"))
 }
 
-fn vault_store() -> Option<VaultStore> {
+pub(crate) fn vault_store() -> Option<VaultStore> {
     Some(VaultStore::new(config_dir()?))
 }
 
@@ -989,26 +1019,42 @@ impl ffi::Browser {
         password: &QString,
         auto_login: bool,
     ) -> bool {
-        vault_store().is_some_and(|s| {
+        let ok = vault_store().is_some_and(|s| {
             s.save(
                 &url.to_string(),
                 &username.to_string(),
                 &password.to_string(),
                 auto_login,
             )
-        })
+        });
+        if ok {
+            Flow::global().poke();
+        }
+        ok
     }
 
     fn vault_set_auto_login(self: Pin<&mut Self>, id: &QString, enabled: bool) -> bool {
-        vault_store().is_some_and(|s| s.set_auto_login(&id.to_string(), enabled))
+        let ok = vault_store().is_some_and(|s| s.set_auto_login(&id.to_string(), enabled));
+        if ok {
+            Flow::global().poke();
+        }
+        ok
     }
 
     fn vault_delete(self: Pin<&mut Self>, id: &QString) -> bool {
-        vault_store().is_some_and(|s| s.delete(&id.to_string()))
+        let ok = vault_store().is_some_and(|s| s.delete(&id.to_string()));
+        if ok {
+            Flow::global().poke();
+        }
+        ok
     }
 
     fn vault_never_save(self: Pin<&mut Self>, url: &QString) -> bool {
-        vault_store().is_some_and(|s| s.add_never_save(&url.to_string()))
+        let ok = vault_store().is_some_and(|s| s.add_never_save(&url.to_string()));
+        if ok {
+            Flow::global().poke();
+        }
+        ok
     }
 
     fn bookmarks_list(&self) -> QString {
@@ -1041,6 +1087,40 @@ impl ffi::Browser {
             Flow::global().poke();
         }
         changed
+    }
+
+    fn bookmark_update(self: Pin<&mut Self>, url: &QString, title: &QString, folder: &QString) -> bool {
+        let changed = library_store()
+            .is_some_and(|l| l.update_bookmark(&url.to_string(), &title.to_string(), &folder.to_string()));
+        if changed {
+            Flow::global().poke();
+        }
+        changed
+    }
+
+    fn bookmarks_reorder(self: Pin<&mut Self>, folder: &QString, urls_json: &QString) -> bool {
+        let urls: Vec<String> = serde_json::from_str(&urls_json.to_string()).unwrap_or_default();
+        let changed = library_store().is_some_and(|l| l.reorder_bookmarks(&folder.to_string(), &urls));
+        if changed {
+            Flow::global().poke();
+        }
+        changed
+    }
+
+    fn bookmark_folder_rename(self: Pin<&mut Self>, from: &QString, to: &QString) -> bool {
+        let changed = library_store().is_some_and(|l| l.rename_folder(&from.to_string(), &to.to_string()));
+        if changed {
+            Flow::global().poke();
+        }
+        changed
+    }
+
+    fn bookmark_folder_delete(self: Pin<&mut Self>, path: &QString) -> i32 {
+        let n = library_store().map_or(0, |l| l.delete_folder(&path.to_string()));
+        if n > 0 {
+            Flow::global().poke();
+        }
+        n as i32
     }
 
     fn bookmarks_import_file(self: Pin<&mut Self>, file_url: &QString) -> i32 {

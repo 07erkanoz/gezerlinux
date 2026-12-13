@@ -96,8 +96,10 @@ Button {
         Behavior on color { ColorAnimation { duration: 100 } }
     }
 
-    ToolTip.visible: hovered && hint !== ""
-    ToolTip.text: hint
-    ToolTip.delay: 420
+    Tip {
+        visible: parent.hovered && hint !== ""
+        text: hint
+        delay: 420
+    }
     Accessible.name: hint || text || iconName
 }

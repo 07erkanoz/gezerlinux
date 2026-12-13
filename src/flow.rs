@@ -36,12 +36,14 @@ use std::{
 use url::Url;
 
 use crate::library::{LibraryStore, SyncBundle};
+use crate::vault::VaultSync;
 
 pub const DEFAULT_SERVER: &str = "https://avukathesap.com";
 const API: &str = "/api/gezer/v1";
 const MAX_ITEMS: usize = 500;
 const SYNC_EVERY: Duration = Duration::from_secs(60);
 const LIB_KEY: &str = "lib";
+const VAULT_KEY: &str = "vault";
 
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
@@ -144,6 +146,10 @@ struct FlowFile {
     lib_ver: u64,
     #[serde(rename = "libHash")]
     lib_hash: u64,
+    #[serde(rename = "vaultVer")]
+    vault_ver: u64,
+    #[serde(rename = "vaultHash")]
+    vault_hash: u64,
     #[serde(rename = "tabsHash")]
     tabs_hash: u64,
     #[serde(rename = "itemSeq")]
@@ -279,7 +285,7 @@ fn library_hash(bundle: &SyncBundle) -> u64 {
     let mut b: Vec<String> = bundle
         .bookmarks
         .iter()
-        .map(|b| format!("{}|{}|{}|{}|{}", b.url, b.title, b.folder, b.updated_at, b.deleted))
+        .map(|b| format!("{}|{}|{}|{}|{}|{}", b.url, b.title, b.folder, b.pos, b.updated_at, b.deleted))
         .collect();
     let mut n: Vec<String> = bundle
         .notes
@@ -982,6 +988,60 @@ impl Flow {
             }
         }
 
+        // 3b) Şifre kasası: yer imleriyle aynı yol, ayrı blok ("vault"); halkanın anahtarıyla mühürlü.
+        if let Some(vault) = crate::browser::vault_store() {
+            let vault_hash = |v: &VaultSync| hash_of(&serde_json::to_string(v).unwrap_or_default());
+            let mut remote_ver = blobs.get(VAULT_KEY).copied().unwrap_or(0);
+            for _ in 0..3 {
+                let known = self.file.lock().map(|f| f.vault_ver).unwrap_or(0);
+                if remote_ver != known && remote_ver > 0 {
+                    let blob = match call("GET", &format!("/blob?key={VAULT_KEY}"), None)? {
+                        Reply::Ok(v) => v,
+                        Reply::Status(400 | 404, _) => break, // eski sunucu "vault"u tanımıyor: bu adımı atla
+                        Reply::Status(code, body) => return Err(server_error(code, &body)),
+                    };
+                    let ver = blob.get("ver").and_then(Value::as_u64).unwrap_or(remote_ver);
+                    let remote = blob
+                        .get("data")
+                        .and_then(Value::as_str)
+                        .and_then(|d| open(key, &aad(&link.group, VAULT_KEY), d))
+                        .and_then(|plain| serde_json::from_slice::<VaultSync>(&plain).ok())
+                        .ok_or("Eşitlenen şifreler çözülemedi (anahtar uyuşmuyor).")?;
+                    vault.merge_sync(remote);
+                    if let Ok(mut f) = self.file.lock() {
+                        f.vault_ver = ver;
+                    }
+                    remote_ver = ver;
+                }
+                let local = vault.export_sync();
+                let hash = vault_hash(&local);
+                let (base, last_hash) = self.file.lock().map(|f| (f.vault_ver, f.vault_hash)).unwrap_or((0, 0));
+                if hash == last_hash && base == remote_ver {
+                    break;
+                }
+                if local.entries.is_empty() && local.never_save.is_empty() && remote_ver == 0 {
+                    break;
+                }
+                let plain = serde_json::to_vec(&local).unwrap_or_default();
+                let body = json!({ "base": base, "data": seal(key, &aad(&link.group, VAULT_KEY), &plain) });
+                match call("PUT", &format!("/blob?key={VAULT_KEY}"), Some(&body))? {
+                    Reply::Ok(v) => {
+                        let ver = v.get("ver").and_then(Value::as_u64).unwrap_or(base + 1);
+                        if let Ok(mut f) = self.file.lock() {
+                            f.vault_ver = ver;
+                            f.vault_hash = hash;
+                        }
+                        break;
+                    }
+                    Reply::Status(409, v) => {
+                        remote_ver = v.get("ver").and_then(Value::as_u64).unwrap_or(remote_ver + 1);
+                    }
+                    Reply::Status(400, _) => break, // eski sunucu: kasa eşitlemesi yok, yer imleri sürer
+                    Reply::Status(code, body) => return Err(server_error(code, &body)),
+                }
+            }
+        }
+
         // 4) Sekmeler: bu cihazınkini yükle, diğerlerininkini indir
         let tabs_key = format!("tabs-{}", link.device);
         let mine = self.local_tabs.lock().map(|t| t.clone()).unwrap_or_default();
@@ -1176,8 +1236,8 @@ mod tests {
     fn library_hash_ignores_order_and_export_time() {
         let lib = |order: bool| {
             let mut b = vec![
-                crate::library::Bookmark { id: "1".into(), title: "A".into(), url: "https://a.tr/".into(), folder: String::new(), updated_at: 1, deleted: false },
-                crate::library::Bookmark { id: "2".into(), title: "B".into(), url: "https://b.tr/".into(), folder: String::new(), updated_at: 2, deleted: true },
+                crate::library::Bookmark { id: "1".into(), title: "A".into(), url: "https://a.tr/".into(), folder: String::new(), updated_at: 1, deleted: false, pos: 0.0 },
+                crate::library::Bookmark { id: "2".into(), title: "B".into(), url: "https://b.tr/".into(), folder: String::new(), updated_at: 2, deleted: true, pos: 0.0 },
             ];
             if order {
                 b.reverse();
