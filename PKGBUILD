@@ -1,5 +1,5 @@
 pkgname=gezer
-pkgver=0.5.5
+pkgver=0.5.6
 pkgrel=1
 pkgdesc='Gezer masaüstü tarayıcısı (LifeOS Linux sürümü)'
 arch=(x86_64)
