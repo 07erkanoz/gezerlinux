@@ -19,16 +19,14 @@ fn configure_chromium() {
     if env::var_os("QTWEBENGINE_CHROMIUM_FLAGS").is_some() {
         return;
     }
+    // Not: "--process-per-site" aynı sitenin bütün sekmelerini tek işleme koyar; Amazon gibi ağır sitelerde
+    // orta tıkla açılan sekmeler birbirini yavaşlattığı için kullanılmaz. Bellek, sekme uyutmayla korunur.
     let mut flags = vec![
-        // Aynı siteye ait sekmeler tek işlemi paylaşır: çok sekmede belleği ciddi azaltır.
-        "--process-per-site",
         // Sayfa çizimi GPU'da: kaydırma ve animasyonlar akıcı.
         "--enable-gpu-rasterization",
         "--enable-zero-copy",
         // Donanım video çözme (VA-API): video izlerken işlemci yükü düşer.
         "--enable-features=VaapiVideoDecodeLinuxGL,VaapiVideoDecoder,BackForwardCache",
-        // Arka plandaki sekmelerin zamanlayıcıları kısılır.
-        "--enable-aggressive-domstorage-flushing",
     ];
     if env::var_os("GEZER_SAFE_GPU").is_some() {
         flags.retain(|f| !f.contains("gpu") && !f.contains("zero-copy") && !f.contains("Vaapi"));

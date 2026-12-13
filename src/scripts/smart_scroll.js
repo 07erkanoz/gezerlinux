@@ -222,27 +222,34 @@
         chain = [];
     }
 
-    window.addEventListener("mousedown", (e) => {
-        if (active) {
-            e.preventDefault();
-            e.stopPropagation();
-            stop();
-            return;
+    // Tıklanabilir öğelerden yalnız linkler (ve link içindeki görseller) basılı tutup sürüklemeyle kaydırır:
+    // kısa orta tık yine yeni sekmede açar. Düğme, alan, video gibi öğelere hiç karışılmaz.
+    function linkOnly(el) {
+        let link = false;
+        while (el && el !== document.body && el !== document.documentElement) {
+            const tag = el.tagName;
+            if (tag === "BUTTON" || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" ||
+                    tag === "VIDEO" || tag === "AUDIO" || el.isContentEditable ||
+                    el.getAttribute?.("role") === "button") return false;
+            if (tag === "A" || el.getAttribute?.("role") === "link") link = true;
+            el = el.parentElement;
         }
-        if (e.button !== 1) return;
-        if (isInteractive(e.target)) return;
+        return link;
+    }
 
-        const start = (e.composedPath && e.composedPath()[0]) || e.target;
-        const found = scrollChain(start.nodeType === 1 ? start : start.parentElement);
-        if (!found.length) return;
+    let pending = null;   // link üstünde orta tuşa basıldı; sürüklenirse kaydırmaya döner
+    let swallowClick = false;
 
-        e.preventDefault();
+    function begin(target, x, y, holding) {
+        const start = target && target.nodeType === 1 ? target : target && target.parentElement;
+        const found = scrollChain(start || root());
+        if (!found.length) return false;
         active = true;
-        dragged = false;
-        originX = e.clientX;
-        originY = e.clientY;
-        curX = e.clientX;
-        curY = e.clientY;
+        dragged = holding;
+        originX = x;
+        originY = y;
+        curX = x;
+        curY = y;
         chain = found;
         accX = 0;
         accY = 0;
@@ -252,9 +259,35 @@
         prevCursor = document.documentElement.style.cursor || "";
         indicator = createIndicator(originX, originY, canScrollX, canScrollY);
         document.documentElement.style.cursor = "all-scroll";
+        return true;
+    }
+
+    window.addEventListener("mousedown", (e) => {
+        if (active) {
+            e.preventDefault();
+            e.stopPropagation();
+            stop();
+            return;
+        }
+        pending = null;
+        if (e.button !== 1) return;
+        const target = (e.composedPath && e.composedPath()[0]) || e.target;
+        if (isInteractive(e.target)) {
+            if (linkOnly(e.target)) pending = { target, x: e.clientX, y: e.clientY };
+            return;
+        }
+        if (begin(target, e.clientX, e.clientY, false)) e.preventDefault();
     }, true);
 
     window.addEventListener("mousemove", (e) => {
+        if (pending) {
+            if (!(e.buttons & 4)) { pending = null; return; }
+            if (Math.hypot(e.clientX - pending.x, e.clientY - pending.y) > DRAG_THRESHOLD) {
+                const p = pending;
+                pending = null;
+                if (begin(p.target, p.x, p.y, true)) swallowClick = true;
+            }
+        }
         if (!active) return;
         curX = e.clientX;
         curY = e.clientY;
@@ -265,6 +298,7 @@
     }, true);
 
     window.addEventListener("mouseup", (e) => {
+        if (e.button === 1) pending = null;
         if (!active) return;
         if (e.button === 1 && dragged) {
             e.preventDefault();
@@ -273,9 +307,12 @@
     }, true);
 
     window.addEventListener("auxclick", (e) => {
-        if (active && e.button === 1) {
+        if (e.button === 1 && (active || swallowClick)) {
+            // Sürükleyerek kaydırma bitti: link yeni sekmede açılmasın.
             e.preventDefault();
+            e.stopPropagation();
         }
+        swallowClick = false;
     }, true);
 
     window.addEventListener("wheel", () => { if (active) stop(); }, { passive: true, capture: true });
@@ -285,5 +322,26 @@
         }
     }, true);
     window.addEventListener("blur", stop);
+
+    // Sayfa yalnız dikey kaydırma çubuğunun genişliği kadar yana taşıyorsa (genişliği 100vw verilmiş öğeler)
+    // gereksiz yatay çubuk çıkar ve sayfa pencereye oturmaz. O durumda yatay taşma kırpılır; gerçekten yana
+    // kaydırılan sayfalara dokunulmaz.
+    let fitTimer = 0;
+    function fitWidth() {
+        fitTimer = 0;
+        const d = document.documentElement;
+        if (!d || !document.body || d.dataset.gezerFit === "1") return;
+        const gutter = window.innerWidth - d.clientWidth;
+        const extra = d.scrollWidth - d.clientWidth;
+        if (gutter > 0 && extra > 0 && extra <= gutter + 2) {
+            d.style.setProperty("overflow-x", "clip", "important");
+            d.dataset.gezerFit = "1";
+        }
+    }
+    const scheduleFit = (ms) => { if (!fitTimer) fitTimer = setTimeout(fitWidth, ms); };
+    scheduleFit(0);
+    window.addEventListener("load", () => scheduleFit(50));
+    setTimeout(() => scheduleFit(0), 1500);
+    window.addEventListener("resize", () => scheduleFit(200));
     document.addEventListener("visibilitychange", () => { if (document.hidden) stop(); });
 })();

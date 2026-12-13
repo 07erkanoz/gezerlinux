@@ -778,6 +778,27 @@ ApplicationWindow {
                 selectPage(popup)
         }
         popup.adopt(request)
+        if (background && !source.authTab)
+            announceBackgroundTab(popup)
+    }
+
+    // Odak düzeninde sekme çubuğu görünmez: orta tıkla arka planda açılan sekme altta bir kartla
+    // duyurulur; yüklenişi görünür, tıklayınca o sekmeye geçilir.
+    property var bgTab: null
+    property int bgTabCount: 0
+    function announceBackgroundTab(page) {
+        if (!focusLayout || fullScreenPage) return
+        bgTabCount = bgTab && bgTabCard.shown ? bgTabCount + 1 : 1
+        bgTab = page
+        bgTabHide.restart()
+    }
+    Timer {
+        id: bgTabHide
+        interval: 4500
+        onTriggered: {
+            if (bgTabCard.hovered || (window.bgTab && window.bgTab.loading)) restart()
+            else window.bgTab = null
+        }
     }
 
     function interceptUyapNavigation(page, url) {
@@ -1371,19 +1392,21 @@ ApplicationWindow {
         const addresses = state.urls || []
         const tabSpaces = state.tabSpaces || []
         const pinnedCount = state.pinnedCount || 0
-        tabs = addresses.map((address, index) =>
-            createPage(address, index < pinnedCount, false, tabSpaces[index]))
-        if (!tabs.length)
-            addTab("", false, false)
-        if (state.split) {
-            primary = tabs[state.split[0]]
-            secondary = tabs[state.split[1]]
-            active = tabs[state.current] === secondary ? secondary : primary
-            arrange()
-        } else {
-            selectPage(tabs[state.current || 0])
-        }
+        // Önceki sekmeler geri gelir ama yüklenmez (tıklanınca yüklenir); boş "Yeni sekme"ler atılır.
+        // Her açılış temiz bir ana sayfayla başlar; bağlantıyla açıldıysa o bağlantı öne gelir.
+        const restored = []
+        addresses.forEach((address, index) => {
+            if (address || index < pinnedCount)
+                restored.push(createPage(address, index < pinnedCount, false, tabSpaces[index]))
+        })
+        tabs = restored
+        let incoming = {}
+        try { incoming = JSON.parse(browser.initial_page()) } catch (e) {}
+        if (!(incoming.urls && incoming.urls.length))
+            selectPage(addTab("", false, false))
         handleIncoming(browser.initial_page(), false)
+        if (!active)
+            selectPage(addTab("", false, false))
         initialized = true
         if (!testing) {
             refreshBookmarks()
@@ -1789,7 +1812,7 @@ ApplicationWindow {
     }
 
     // İmleç sayfaya inip orada kalırsa çubuk çekilir; pencere dışındayken (Ada'da) açık kalır.
-    Timer { id: chromeLinger; interval: 900; onTriggered: if (pointerWatch.hovered && window.pointerY > browserChrome.y + browserChrome.height + 36) window.concealChrome() }
+    Timer { id: chromeLinger; interval: 900; onTriggered: if (!pointerWatch.hovered && !chromeHover.hovered && window.pointerY >= 28) window.concealChrome() }
     // Üst kenara kazara sürtünce açılmasın: çok kısa bir bekleme.
     Timer { id: revealDelay; interval: 90; onTriggered: if (window.pointerY <= window.revealBand) window.revealChrome() }
     // Sekme veya sayfa değişince sol altta site rozeti kısa süre görünür.
@@ -1805,10 +1828,13 @@ ApplicationWindow {
         function onAddressChanged() { window.peek() }
     }
 
-    // Bütün pencerenin imleç izleyicisi: tıklamaları almaz, yalnız konumu okur.
+    // Odak düzeninin imleç izleyicisi: tıklamaları almaz, yalnız konumu okur. Sayfanın üstünü kaplamaz;
+    // yalnız üst şerit, çubuk açıkken de çubuk ve altındaki küçük pay kadardır. Bütün pencereyi kaplayınca
+    // web sayfasının imlecini (linklerdeki el) sürekli ok imlecine çeviriyordu.
     Item {
         z: 40
-        anchors.fill: parent
+        anchors { left: parent.left; right: parent.right; top: parent.top }
+        height: window.edgeReveal ? browserChrome.y + browserChrome.height + 36 : window.revealBand
         HoverHandler {
             id: pointerWatch
             enabled: window.focusLayout && !window.fullScreenPage
@@ -1822,16 +1848,125 @@ ApplicationWindow {
                     }
                 } else {
                     revealDelay.stop()
-                    // Yalnız imleç çubuğun belirgin biçimde altına, sayfaya inince çekilme sayacı başlar;
-                    // çubuğa doğru inerken (aradaki boşlukta) kapanmaz.
-                    const below = browserChrome.y + browserChrome.height + 36
-                    if (window.edgeReveal && !chromeHover.hovered && y > below && !chromeLinger.running) chromeLinger.start()
-                    else if (y <= below) chromeLinger.stop()
                 }
+                chromeLinger.stop()
             }
             onHoveredChanged: {
-                // Pencereden üstten çıktı: ekran kenarına ya da Ada'nın şeridine gitti.
-                if (!hovered && window.pointerY >= 0 && window.pointerY < 28) window.revealChrome()
+                if (hovered) return
+                revealDelay.stop()
+                // Pencereden üstten çıktı (ekran kenarı ya da Ada'nın şeridi): çubuk açık kalır.
+                if (window.pointerY >= 0 && window.pointerY < 28) {
+                    if (window.edgeReveal || !window.edgeIsScreen) window.revealChrome()
+                } else if (window.edgeReveal && !chromeHover.hovered) {
+                    // Sayfaya indi: kısa bir beklemeden sonra çubuk çekilir.
+                    chromeLinger.restart()
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        id: bgTabCard
+        z: 23
+        readonly property bool shown: !!window.bgTab && window.focusLayout && !window.fullScreenPage &&
+                                      window.tabs.indexOf(window.bgTab) >= 0 && window.bgTab !== window.active
+        readonly property bool hovered: bgTabMouse.containsMouse
+        readonly property var tab: window.bgTab
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: shown ? 18 : -height - 8
+        opacity: shown ? 1 : 0
+        visible: opacity > 0.01
+        scale: bgTabMouse.pressed ? 0.97 : (hovered ? 1.02 : 1)
+        width: Math.min(bgTabRow.implicitWidth + 28, window.width * 0.6)
+        height: 46
+        radius: 23
+        color: ink.focusChrome
+        border.color: hovered ? ink.accent : ink.focusBorder
+        Behavior on opacity { NumberAnimation { duration: 180 } }
+        Behavior on anchors.bottomMargin { NumberAnimation { duration: 260; easing.type: Easing.OutBack; easing.overshoot: 1.2 } }
+        Behavior on scale { NumberAnimation { duration: 120 } }
+        Behavior on border.color { ColorAnimation { duration: 120 } }
+
+        // Yükleme ilerlemesi kartın altında ince bir çizgi
+        Rectangle {
+            anchors { left: parent.left; bottom: parent.bottom; leftMargin: parent.radius; bottomMargin: 4 }
+            height: 2
+            radius: 1
+            color: ink.accent
+            opacity: bgTabCard.tab && bgTabCard.tab.loading ? 0.9 : 0
+            width: (parent.width - 2 * parent.radius) * (bgTabCard.tab ? Math.max(0.06, bgTabCard.tab.loadProgress / 100) : 0)
+            Behavior on width { NumberAnimation { duration: 200 } }
+            Behavior on opacity { NumberAnimation { duration: 300 } }
+        }
+
+        RowLayout {
+            id: bgTabRow
+            anchors.centerIn: parent
+            spacing: 10
+            Item {
+                implicitWidth: 18; implicitHeight: 18
+                BusyIndicator {
+                    anchors.centerIn: parent
+                    width: 22; height: 22
+                    running: !!(bgTabCard.tab && bgTabCard.tab.loading && !bgTabCard.tab.iconUrl.toString())
+                    visible: running
+                }
+                SiteIcon {
+                    anchors.centerIn: parent
+                    visible: !!(bgTabCard.tab && (!bgTabCard.tab.loading || bgTabCard.tab.iconUrl.toString()))
+                    hostWindow: window
+                    address: bgTabCard.tab ? bgTabCard.tab.address : ""
+                    liveIcon: bgTabCard.tab ? bgTabCard.tab.iconUrl : ""
+                    size: 18
+                }
+            }
+            ColumnLayout {
+                spacing: 0
+                Label {
+                    text: bgTabCard.tab ? bgTabCard.tab.caption : ""
+                    color: ink.text
+                    font.pixelSize: 13
+                    font.weight: Font.Medium
+                    elide: Text.ElideRight
+                    Layout.maximumWidth: window.width * 0.38
+                }
+                Label {
+                    text: (bgTabCard.tab && bgTabCard.tab.loading ? "Arka planda yükleniyor · " : "Yeni sekmede hazır · ") +
+                          (window.bgTabCount > 1 ? window.bgTabCount + " sekme" : window.siteFor(bgTabCard.tab ? bgTabCard.tab.address : ""))
+                    color: ink.muted
+                    font.pixelSize: 11
+                    elide: Text.ElideRight
+                    Layout.maximumWidth: window.width * 0.38
+                }
+            }
+            Rectangle {
+                implicitWidth: goLabel.implicitWidth + 22
+                implicitHeight: 28
+                radius: 14
+                color: bgTabCard.hovered ? ink.accent : ink.accentSoft
+                Behavior on color { ColorAnimation { duration: 120 } }
+                Label {
+                    id: goLabel
+                    anchors.centerIn: parent
+                    text: "Geç"
+                    color: bgTabCard.hovered ? "white" : ink.accent
+                    font.pixelSize: 12
+                    font.weight: Font.DemiBold
+                }
+            }
+        }
+        MouseArea {
+            id: bgTabMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+            onClicked: function(mouse) {
+                const tab = window.bgTab
+                window.bgTab = null
+                if (mouse.button === Qt.LeftButton && tab && window.tabs.indexOf(tab) >= 0)
+                    window.selectPage(tab)
             }
         }
     }
