@@ -166,6 +166,12 @@ mod ffi {
         fn vault_for_origin(self: &Browser, url: &QString) -> QString;
         #[qinvokable]
         fn vault_list_all(self: &Browser) -> QString;
+        /// Başka tarayıcının şifre CSV'sini kasaya ekler (ezmez); sonuç JSON.
+        #[qinvokable]
+        fn vault_import_csv(self: Pin<&mut Browser>, file_url: &QString) -> QString;
+        /// İçe aktarılan CSV dosyasını siler (şifreler içinde açık metin durur).
+        #[qinvokable]
+        fn vault_remove_import_file(self: &Browser, file_url: &QString) -> bool;
         #[qinvokable]
         fn vault_prompt_action(
             self: &Browser,
@@ -671,6 +677,17 @@ fn session_path() -> Option<PathBuf> {
     Some(config_dir()?.join("session.json"))
 }
 
+/// Dosya seçicinin verdiği "file://" adresini (ya da düz yolu) yerel yola çevirir.
+fn local_path(raw: &str) -> Option<PathBuf> {
+    if raw.starts_with("file:") {
+        url::Url::parse(raw).ok()?.to_file_path().ok()
+    } else if raw.starts_with('/') {
+        Some(PathBuf::from(raw))
+    } else {
+        None
+    }
+}
+
 pub(crate) fn vault_store() -> Option<VaultStore> {
     Some(VaultStore::new(config_dir()?))
 }
@@ -1096,6 +1113,41 @@ impl ffi::Browser {
             Flow::global().poke();
         }
         ok
+    }
+
+    fn vault_import_csv(self: Pin<&mut Self>, file_url: &QString) -> QString {
+        let fail = |msg: &str| QString::from(&serde_json::json!({ "ok": false, "error": msg }).to_string());
+        let Some(path) = local_path(&file_url.to_string()) else {
+            return fail("Dosya açılamadı.");
+        };
+        match fs::metadata(&path) {
+            Ok(m) if m.len() > 20 * 1024 * 1024 => return fail("Dosya çok büyük."),
+            Err(_) => return fail("Dosya açılamadı."),
+            _ => {}
+        }
+        let Ok(text) = fs::read_to_string(&path) else {
+            return fail("Dosya okunamadı (UTF-8 metin olmalı).");
+        };
+        let items = match crate::vault::parse_password_csv(&text) {
+            Ok(items) => items,
+            Err(e) => return fail(e),
+        };
+        let Some(store) = vault_store() else {
+            return fail("Şifre kasası açılamadı.");
+        };
+        let report = store.import_entries(&items);
+        if report.added > 0 {
+            Flow::global().poke();
+        }
+        let mut out = serde_json::to_value(&report).unwrap_or_default();
+        out["ok"] = true.into();
+        QString::from(&out.to_string())
+    }
+
+    fn vault_remove_import_file(&self, file_url: &QString) -> bool {
+        local_path(&file_url.to_string())
+            .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("csv")))
+            .is_some_and(|p| fs::remove_file(p).is_ok())
     }
 
     fn vault_set_auto_login(self: Pin<&mut Self>, id: &QString, enabled: bool) -> bool {

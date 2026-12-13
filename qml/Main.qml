@@ -933,7 +933,7 @@ ApplicationWindow {
             announceBackgroundTab(popup)
     }
 
-    // Odak düzeninde sekme çubuğu görünmez: orta tıkla arka planda açılan sekme altta bir kartla
+    // Odak düzeninde sekme çubuğu görünmez: orta tıkla arka planda açılan sekme üstte kompakt bir kartla
     // duyurulur; yüklenişi görünür, tıklayınca o sekmeye geçilir.
     property var bgTab: null
     property int bgTabCount: 0
@@ -1792,6 +1792,7 @@ ApplicationWindow {
     }
     Component.onCompleted: Qt.callLater(function() {
         applyFrameShape()
+        refreshAda()
         browser.watch_web_surface(window)
         normalProfile = normalProfileProto.instance()
         if (!testing) browser.avukatos_notifications_init()
@@ -2191,7 +2192,15 @@ ApplicationWindow {
     // imleç oraya gidince Gezer o noktayı hiç görmez. Bu yüzden "imleç pencereden yukarı
     // doğru çıktı" da açılma işaretidir. Ada çalışıyorsa çubuk onun altında durur.
     // Çubuk her zaman en üstte açılır (kullanıcı tercihi); Ada üstüne gelirse onun altında kalır.
-    readonly property int focusTop: 6
+    // Çubuk normalde en üstte açılır. İmleç Ada'ya çıkınca (Ada o an büyümüş, çubuğun ortasını
+    // kapatır) çubuk Ada'nın altına iner ki adres alanı tıklanabilsin; çubuk kapanınca yukarı döner.
+    property var adaInfo: ({ running: false, position: "orta", gap: 0 })
+    readonly property bool adaCenter: adaInfo.running === true && adaInfo.position !== "sol" && adaInfo.position !== "sag"
+    property bool adaBelow: false
+    function refreshAda() {
+        try { adaInfo = JSON.parse(browser.ada_layout()) } catch (e) {}
+    }
+    readonly property int focusTop: adaBelow && adaCenter ? Math.max(6, adaInfo.gap) : 6
     // Büyütülmüş/tam ekranda üst kenar ekranın kenarıdır (imleç orada durur): ince şerit,
     // kısa bekleme. Yarım ekranda imleç pencerenin üstünden geçip gider: daha kalın, beklemesiz.
     readonly property bool edgeIsScreen: visibility === Window.Maximized || visibility === Window.FullScreen
@@ -2206,6 +2215,7 @@ ApplicationWindow {
     function concealChrome() {
         if (!edgeReveal || addressBar.editing || chromeHover.hovered || siteControlsPopup.visible || mediaPopup.visible) return
         edgeReveal = false
+        adaBelow = false
     }
 
     // İmleç sayfaya inip orada kalırsa çubuk çekilir; pencere dışındayken (Ada'da) açık kalır.
@@ -2251,9 +2261,15 @@ ApplicationWindow {
             onHoveredChanged: {
                 if (hovered) return
                 revealDelay.stop()
-                // Pencereden üstten çıktı (ekran kenarı ya da Ada'nın şeridi): çubuk açık kalır.
-                if (window.pointerY >= 0 && window.pointerY < 28) {
-                    if (window.edgeReveal || !window.edgeIsScreen) window.revealChrome()
+                // Pencereden üstten çıktı: büyütülmüş pencerede imleç ekranın dışına çıkamaz, demek ki
+                // Ada'nın şeridine girdi. Bekleme süresini (revealDelay) Ada kesmiş olabilir; çubuk açılır
+                // ve Ada'nın altına iner. Şeridin altından sayfaya inen imleç (y > 2) bunu tetiklemez.
+                if (window.pointerY >= 0 && window.pointerY <= 2) {
+                    window.refreshAda()
+                    if (window.adaCenter) window.adaBelow = true
+                    window.revealChrome()
+                } else if (window.pointerY >= 0 && window.pointerY < 28 && window.edgeReveal) {
+                    window.revealChrome()
                 } else if (window.edgeReveal && !chromeHover.hovered) {
                     // Sayfaya indi: kısa bir beklemeden sonra çubuk çekilir.
                     chromeLinger.restart()
@@ -2262,97 +2278,59 @@ ApplicationWindow {
         }
     }
 
+    // Arka planda açılan sekme: üstte, ince ve kompakt bir hap. Çubuk açıksa onun altında,
+    // kapalıysa en üstte (Ada çalışıyorsa onun altında) belirir; sayfanın altını kapatmaz.
     Rectangle {
         id: bgTabCard
         z: 23
         readonly property bool shown: !!window.bgTab && window.focusLayout && !window.fullScreenPage &&
                                       window.tabs.indexOf(window.bgTab) >= 0 && window.bgTab !== window.active
-        readonly property bool hovered: bgTabMouse.containsMouse
+        readonly property bool hovered: bgTabMouse.containsMouse || bgTabClose.hovered
         readonly property var tab: window.bgTab
+        readonly property bool loading: !!(tab && tab.loading)
+        readonly property real restY: window.chromeOpen ? browserChrome.y + browserChrome.height + 8
+                                                        : (window.adaCenter ? Math.max(10, window.adaInfo.gap) : 10)
         anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: shown ? 18 : -height - 8
+        y: shown ? restY : -height - 10
         opacity: shown ? 1 : 0
         visible: opacity > 0.01
-        scale: bgTabMouse.pressed ? 0.97 : (hovered ? 1.02 : 1)
-        width: Math.min(bgTabRow.implicitWidth + 28, window.width * 0.6)
-        height: 46
-        radius: 23
+        width: Math.min(bgTabRow.implicitWidth + 20, 460, window.width - 40)
+        height: 34
+        radius: 17
         color: ink.focusChrome
         border.color: hovered ? ink.accent : ink.focusBorder
-        Behavior on opacity { NumberAnimation { duration: 180 } }
-        Behavior on anchors.bottomMargin { NumberAnimation { duration: 260; easing.type: Easing.OutBack; easing.overshoot: 1.2 } }
-        Behavior on scale { NumberAnimation { duration: 120 } }
+        Behavior on opacity { NumberAnimation { duration: 160 } }
+        Behavior on y { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
         Behavior on border.color { ColorAnimation { duration: 120 } }
 
-        // Yükleme ilerlemesi kartın altında ince bir çizgi
+        // Yumuşak gölge (efekt katmanı olmadan)
+        Repeater {
+            model: 3
+            Rectangle {
+                required property int index
+                anchors.fill: parent
+                anchors.margins: -(index + 1) * 2
+                anchors.topMargin: -(index + 1)
+                anchors.bottomMargin: -(index + 1) * 3
+                radius: bgTabCard.radius + (index + 1) * 2
+                color: "transparent"
+                border.width: 2
+                border.color: Qt.rgba(0, 0, 0, (window.dark ? 0.14 : 0.05) * (1 - index / 3))
+            }
+        }
+
+        // Yükleme ilerlemesi: hapın altında ince çizgi
         Rectangle {
-            anchors { left: parent.left; bottom: parent.bottom; leftMargin: parent.radius; bottomMargin: 4 }
+            anchors { left: parent.left; bottom: parent.bottom; leftMargin: parent.radius; bottomMargin: 3 }
             height: 2
             radius: 1
             color: ink.accent
-            opacity: bgTabCard.tab && bgTabCard.tab.loading ? 0.9 : 0
+            opacity: bgTabCard.loading ? 0.85 : 0
             width: (parent.width - 2 * parent.radius) * (bgTabCard.tab ? Math.max(0.06, bgTabCard.tab.loadProgress / 100) : 0)
             Behavior on width { NumberAnimation { duration: 200 } }
             Behavior on opacity { NumberAnimation { duration: 300 } }
         }
 
-        RowLayout {
-            id: bgTabRow
-            anchors.centerIn: parent
-            spacing: 10
-            Item {
-                implicitWidth: 18; implicitHeight: 18
-                BusyIndicator {
-                    anchors.centerIn: parent
-                    width: 22; height: 22
-                    running: !!(bgTabCard.tab && bgTabCard.tab.loading && !bgTabCard.tab.iconUrl.toString())
-                    visible: running
-                }
-                SiteIcon {
-                    anchors.centerIn: parent
-                    visible: !!(bgTabCard.tab && (!bgTabCard.tab.loading || bgTabCard.tab.iconUrl.toString()))
-                    hostWindow: window
-                    address: bgTabCard.tab ? bgTabCard.tab.address : ""
-                    liveIcon: bgTabCard.tab ? bgTabCard.tab.iconUrl : ""
-                    size: 18
-                }
-            }
-            ColumnLayout {
-                spacing: 0
-                Label {
-                    text: bgTabCard.tab ? bgTabCard.tab.caption : ""
-                    color: ink.text
-                    font.pixelSize: 13
-                    font.weight: Font.Medium
-                    elide: Text.ElideRight
-                    Layout.maximumWidth: window.width * 0.38
-                }
-                Label {
-                    text: (bgTabCard.tab && bgTabCard.tab.loading ? "Arka planda yükleniyor · " : "Yeni sekmede hazır · ") +
-                          (window.bgTabCount > 1 ? window.bgTabCount + " sekme" : window.siteFor(bgTabCard.tab ? bgTabCard.tab.address : ""))
-                    color: ink.muted
-                    font.pixelSize: 11
-                    elide: Text.ElideRight
-                    Layout.maximumWidth: window.width * 0.38
-                }
-            }
-            Rectangle {
-                implicitWidth: goLabel.implicitWidth + 22
-                implicitHeight: 28
-                radius: 14
-                color: bgTabCard.hovered ? ink.accent : ink.accentSoft
-                Behavior on color { ColorAnimation { duration: 120 } }
-                Label {
-                    id: goLabel
-                    anchors.centerIn: parent
-                    text: "Geç"
-                    color: bgTabCard.hovered ? "white" : ink.accent
-                    font.pixelSize: 12
-                    font.weight: Font.DemiBold
-                }
-            }
-        }
         MouseArea {
             id: bgTabMouse
             anchors.fill: parent
@@ -2364,6 +2342,65 @@ ApplicationWindow {
                 window.bgTab = null
                 if (mouse.button === Qt.LeftButton && tab && window.tabs.indexOf(tab) >= 0)
                     window.selectPage(tab)
+            }
+        }
+
+        RowLayout {
+            id: bgTabRow
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.left: parent.left
+            anchors.leftMargin: 12
+            spacing: 8
+            Item {
+                implicitWidth: 16; implicitHeight: 16
+                BusyIndicator {
+                    anchors.centerIn: parent
+                    width: 20; height: 20
+                    running: bgTabCard.loading && !bgTabCard.tab.iconUrl.toString()
+                    visible: running
+                }
+                SiteIcon {
+                    anchors.centerIn: parent
+                    visible: !!(bgTabCard.tab && (!bgTabCard.loading || bgTabCard.tab.iconUrl.toString()))
+                    hostWindow: window
+                    address: bgTabCard.tab ? bgTabCard.tab.address : ""
+                    liveIcon: bgTabCard.tab ? bgTabCard.tab.iconUrl : ""
+                    size: 16
+                }
+            }
+            Label {
+                text: bgTabCard.tab ? bgTabCard.tab.caption : ""
+                color: ink.text
+                font.pixelSize: 12
+                font.weight: Font.Medium
+                elide: Text.ElideRight
+                Layout.maximumWidth: 280
+            }
+            Rectangle {
+                visible: window.bgTabCount > 1
+                implicitWidth: countLbl.implicitWidth + 10
+                implicitHeight: 16
+                radius: 8
+                color: ink.accentSoft
+                Label { id: countLbl; anchors.centerIn: parent; text: "+" + (window.bgTabCount - 1); color: ink.accent; font.pixelSize: 10; font.weight: Font.DemiBold }
+            }
+            Label {
+                text: "Geç"
+                color: ink.accent
+                font.pixelSize: 12
+                font.weight: Font.DemiBold
+                Layout.leftMargin: 2
+            }
+            ControlButton {
+                id: bgTabClose
+                ink: ink
+                iconName: "close"
+                iconSize: 10
+                hint: "Kapat"
+                implicitWidth: 22
+                implicitHeight: 22
+                radius: 11
+                onClicked: window.bgTab = null
             }
         }
     }
@@ -3786,6 +3823,13 @@ ApplicationWindow {
                     font.weight: Font.DemiBold
                     Layout.fillWidth: true
                 }
+                ControlButton {
+                    ink: ink
+                    iconName: "download"
+                    text: "İçe aktar"
+                    hint: "Chrome, Edge, Opera veya Firefox'un dışa aktardığı şifre dosyasını (CSV) ekle"
+                    onClicked: vaultImportDialog.open()
+                }
                 ControlButton { ink: ink; text: "×"; hint: "Kapat"; onClicked: vaultDrawer.close() }
             }
 
@@ -4372,6 +4416,157 @@ ApplicationWindow {
     }
 
     // Chrome / Opera yer imi HTML içe aktarma diyaloğu
+    // ── Şifre içe aktarma (Chrome / Edge / Opera / Firefox CSV) ─────────────────────
+    // Kasadaki hiçbir kayıt ezilmez: yeni olanlar eklenir, aynıları atlanır, şifresi farklı
+    // olanlar listelenir ve kullanıcı isterse tek tek değiştirir. Eklenenler eşitlemeyle öteki
+    // cihazlara (Android dahil) kendiliğinden gider.
+    property var vaultImport: null
+    property string vaultImportFile: ""
+    FileDialog {
+        id: vaultImportDialog
+        title: "Şifre dosyası seç (Chrome, Edge, Opera, Firefox CSV)"
+        nameFilters: ["Şifre dosyası (*.csv)", "Tüm dosyalar (*)"]
+        onAccepted: {
+            const file = selectedFile.toString()
+            let result = null
+            try { result = JSON.parse(browser.vault_import_csv(file)) } catch (e) {}
+            if (!result || !result.ok) {
+                window.showToast(result && result.error ? result.error : "Dosya içe aktarılamadı")
+                return
+            }
+            window.vaultImportFile = file
+            window.vaultImport = result
+            window.refreshVault()
+            vaultImportReport.open()
+        }
+    }
+    Popup {
+        id: vaultImportReport
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(480, window.width - 40)
+        height: Math.min(implicitHeight, window.height - 60)
+        modal: true
+        focus: true
+        padding: 20
+        closePolicy: Popup.CloseOnEscape
+        readonly property var r: window.vaultImport || ({ added: 0, same: 0, invalid: 0, conflicts: [] })
+        property var replaced: ({})
+        onOpened: replaced = ({})
+        function replace(c) {
+            if (browser.vault_save(c.origin, c.username, c.password, false)) {
+                const next = Object.assign({}, replaced)
+                next[c.origin + "\n" + c.username] = true
+                replaced = next
+            }
+        }
+        onClosed: { window.vaultImport = null; window.refreshVault() }
+        background: Rectangle { radius: 18; color: ink.card; border.color: ink.border }
+        Overlay.modal: Rectangle { color: ink.dark ? "#80000000" : "#40000000" }
+
+        contentItem: ColumnLayout {
+            spacing: 12
+            RowLayout {
+                spacing: 10
+                Rectangle {
+                    implicitWidth: 34; implicitHeight: 34; radius: 11
+                    color: ink.accentSoft
+                    Icon { anchors.centerIn: parent; name: "key"; size: 17; color: ink.accent }
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: "Şifreler içe aktarıldı"
+                    color: ink.text; font.pixelSize: 16; font.weight: Font.DemiBold
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: ink.muted; font.pixelSize: 13
+                text: {
+                    const r = vaultImportReport.r
+                    const parts = [r.added + " yeni şifre eklendi"]
+                    if (r.same) parts.push(r.same + " tanesi zaten kasadaydı")
+                    if (r.invalid) parts.push(r.invalid + " satır atlandı (uygulama girişi ya da eksik bilgi)")
+                    return parts.join(" · ") + ". Eklenenler öteki cihazlarına da eşitlenir."
+                }
+            }
+            Label {
+                visible: vaultImportReport.r.conflicts.length > 0
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: ink.text; font.pixelSize: 13
+                text: vaultImportReport.r.conflicts.length + " kayıtta kasadaki şifre dosyadakinden farklı. Kasadaki korundu; dosyadakini kullanmak istediklerini değiştir."
+            }
+            ListView {
+                visible: vaultImportReport.r.conflicts.length > 0
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(contentHeight, 240)
+                clip: true
+                spacing: 4
+                boundsBehavior: Flickable.StopAtBounds
+                model: vaultImportReport.r.conflicts
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                delegate: Rectangle {
+                    required property var modelData
+                    readonly property bool done: !!vaultImportReport.replaced[modelData.origin + "\n" + modelData.username]
+                    width: ListView.view.width
+                    height: 44
+                    radius: 10
+                    color: ink.panel
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 6
+                        spacing: 8
+                        SiteIcon { hostWindow: window; address: modelData.origin; size: 16 }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+                            Label { Layout.fillWidth: true; text: window.siteFor(modelData.origin); color: ink.text; font.pixelSize: 12; font.weight: Font.Medium; elide: Text.ElideRight }
+                            Label { Layout.fillWidth: true; text: modelData.username; color: ink.muted; font.pixelSize: 11; elide: Text.ElideMiddle }
+                        }
+                        ControlButton {
+                            ink: ink
+                            text: parent.parent.done ? "Değiştirildi" : "Değiştir"
+                            enabled: !parent.parent.done
+                            onClicked: vaultImportReport.replace(modelData)
+                        }
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 4
+                spacing: 8
+                ControlButton {
+                    ink: ink
+                    iconName: "trash"
+                    text: "CSV dosyasını sil"
+                    hint: "Dosyada şifreler açık metin durur; içe aktardıktan sonra silmen önerilir"
+                    dangerHover: true
+                    visible: window.vaultImportFile !== ""
+                    onClicked: {
+                        if (browser.vault_remove_import_file(window.vaultImportFile)) {
+                            window.vaultImportFile = ""
+                            window.showToast("Şifre dosyası silindi")
+                        } else {
+                            window.showToast("Dosya silinemedi")
+                        }
+                    }
+                }
+                Item { Layout.fillWidth: true }
+                ControlButton {
+                    ink: ink
+                    visible: vaultImportReport.r.conflicts.length > 1
+                    text: "Tümünü değiştir"
+                    onClicked: { for (const c of vaultImportReport.r.conflicts) vaultImportReport.replace(c) }
+                }
+                ControlButton { ink: ink; text: "Tamam"; chosen: true; onClicked: vaultImportReport.close() }
+            }
+        }
+    }
+
     FileDialog {
         id: bookmarkFileDialog
         title: "Yer imi HTML dosyası seç (Chrome / Opera / Firefox)"

@@ -191,6 +191,89 @@ fn from_hex(hex: &str) -> Option<Vec<u8>> {
 
 // ── Kasa deposu ──────────────────────────────────────────────────────────────
 
+/// İçe aktarılacak tek kayıt (CSV satırı).
+pub struct ImportItem {
+    pub url: String,
+    pub username: String,
+    pub password: String,
+}
+
+#[derive(Serialize, Default, Debug)]
+pub struct ImportConflict {
+    pub origin: String,
+    pub username: String,
+    pub password: String,
+}
+
+#[derive(Serialize, Default, Debug)]
+pub struct ImportReport {
+    pub added: usize,
+    pub same: usize,
+    pub invalid: usize,
+    pub conflicts: Vec<ImportConflict>,
+}
+
+/// Chrome, Edge, Opera, Firefox ve Bitwarden'ın şifre CSV'sini okur. Sütunlar başlıktan bulunur
+/// (url / login_uri, username / login_username, password / login_password). Tırnaklı alanlar,
+/// alan içindeki virgül, tırnak ve satır sonu desteklenir.
+pub fn parse_password_csv(text: &str) -> Result<Vec<ImportItem>, &'static str> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let rows = csv_rows(text);
+    let mut rows = rows.into_iter().filter(|r| r.iter().any(|f| !f.trim().is_empty()));
+    let header: Vec<String> = rows.next().ok_or("Dosya boş.")?.iter().map(|h| h.trim().to_ascii_lowercase()).collect();
+    let col = |names: &[&str]| header.iter().position(|h| names.contains(&h.as_str()));
+    let (Some(u), Some(n), Some(p)) = (
+        col(&["url", "login_uri", "website", "web site", "origin"]),
+        col(&["username", "login_username", "user", "login", "email"]),
+        col(&["password", "login_password"]),
+    ) else {
+        return Err("Bu bir şifre dosyası değil (url, username, password sütunları bulunamadı).");
+    };
+    Ok(rows
+        .map(|r| ImportItem {
+            url: r.get(u).cloned().unwrap_or_default(),
+            username: r.get(n).cloned().unwrap_or_default(),
+            password: r.get(p).cloned().unwrap_or_default(),
+        })
+        .collect())
+}
+
+fn csv_rows(text: &str) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    let mut row = Vec::new();
+    let mut field = String::new();
+    let mut quoted = false;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if quoted {
+            match c {
+                '"' if chars.peek() == Some(&'"') => {
+                    field.push('"');
+                    chars.next();
+                }
+                '"' => quoted = false,
+                _ => field.push(c),
+            }
+            continue;
+        }
+        match c {
+            '"' if field.is_empty() => quoted = true,
+            ',' => row.push(std::mem::take(&mut field)),
+            '\r' => {}
+            '\n' => {
+                row.push(std::mem::take(&mut field));
+                rows.push(std::mem::take(&mut row));
+            }
+            _ => field.push(c),
+        }
+    }
+    if !field.is_empty() || !row.is_empty() {
+        row.push(field);
+        rows.push(row);
+    }
+    rows
+}
+
 pub struct VaultStore {
     dir: PathBuf,
 }
@@ -421,6 +504,80 @@ impl VaultStore {
         String::from_utf8(chacha20_apply(key, &nonce, &from_hex(&e.ciphertext)?)).ok()
     }
 
+    /// Başka bir tarayıcının dışa aktardığı şifreleri ekler; hiçbir kaydı ezmez.
+    /// Kasada olmayan site + kullanıcı eklenir, aynısı atlanır, şifresi farklı olanlar
+    /// "çakışma" olarak döner (kasadaki şifre korunur; kullanıcı isterse tek tek değiştirir).
+    pub fn import_entries(&self, items: &[ImportItem]) -> ImportReport {
+        let mut report = ImportReport::default();
+        let Ok(key) = self.load_or_create_key() else {
+            report.invalid = items.len();
+            return report;
+        };
+        let mut file = self.read_file();
+        file.version = 1;
+        let now = now_epoch();
+        let mut changed = false;
+        for item in items {
+            let username = item.username.trim();
+            let Some(origin) = origin_of(&item.url) else {
+                report.invalid += 1;
+                continue;
+            };
+            if username.is_empty() || item.password.is_empty() {
+                report.invalid += 1;
+                continue;
+            }
+            if let Some(existing) = file.entries.iter_mut().find(|e| e.origin == origin && e.username == username) {
+                if !existing.deleted {
+                    if Self::decrypt(&key, existing).as_deref() == Some(item.password.as_str()) {
+                        report.same += 1;
+                    } else if !report.conflicts.iter().any(|c| c.origin == origin && c.username == username) {
+                        report.conflicts.push(ImportConflict {
+                            origin,
+                            username: username.to_owned(),
+                            password: item.password.clone(),
+                        });
+                    }
+                    continue;
+                }
+                // Silinmiş kayıt: kullanıcı açıkça içe aktarıyor, yeniden canlanır.
+                let mut nonce = [0u8; 12];
+                if random_bytes(&mut nonce).is_err() {
+                    report.invalid += 1;
+                    continue;
+                }
+                existing.nonce = to_hex(&nonce);
+                existing.ciphertext = to_hex(&chacha20_apply(&key, &nonce, item.password.as_bytes()));
+                existing.updated_at = now;
+                existing.deleted = false;
+            } else {
+                let mut nonce = [0u8; 12];
+                let mut id_bytes = [0u8; 8];
+                if random_bytes(&mut nonce).is_err() || random_bytes(&mut id_bytes).is_err() {
+                    report.invalid += 1;
+                    continue;
+                }
+                file.entries.push(StoredEntry {
+                    id: to_hex(&id_bytes),
+                    origin,
+                    username: username.to_owned(),
+                    nonce: to_hex(&nonce),
+                    ciphertext: to_hex(&chacha20_apply(&key, &nonce, item.password.as_bytes())),
+                    auto_login: false,
+                    updated_at: now,
+                    deleted: false,
+                });
+            }
+            report.added += 1;
+            changed = true;
+        }
+        if changed && self.write_file(&file).is_err() {
+            report.invalid += report.added;
+            report.added = 0;
+        }
+        report
+    }
+
     /// Eşitleme için kasanın tamamı (şifreler açık; çağıran halkanın anahtarıyla mühürler).
     pub fn export_sync(&self) -> VaultSync {
         let file = self.read_file();
@@ -577,6 +734,32 @@ mod tests {
         assert!(store.delete(&list[0].id));
         assert!(store.for_origin("https://avukat.uyap.gov.tr").is_empty());
         let _ = fs::remove_dir_all(&store.dir);
+    }
+
+    #[test]
+    fn imports_chrome_csv_without_overwriting() {
+        let dir = std::env::temp_dir().join(format!("gezer-vault-import-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let store = VaultStore::new(dir.clone());
+        assert!(store.save("https://a.com/giris", "ali", "eski", false));
+        assert!(store.save("https://b.com/", "veli", "ayni", false));
+        let csv = "\u{feff}name,url,username,password,note\r\n\
+            a.com,https://a.com/login,ali,yeni,\r\n\
+            b.com,https://b.com/,veli,ayni,\r\n\
+            c.com,https://c.com/x,\"ay, se\",\"p\"\"w\nd\",not\r\n\
+            app,android://abc@com.app/,u,p,\r\n";
+        let items = parse_password_csv(csv).unwrap();
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[2].username, "ay, se");
+        assert_eq!(items[2].password, "p\"w\nd");
+        let r = store.import_entries(&items);
+        assert_eq!((r.added, r.same, r.invalid, r.conflicts.len()), (1, 1, 1, 1));
+        assert_eq!(r.conflicts[0].origin, "https://a.com");
+        // Kasadaki şifre ezilmedi.
+        assert_eq!(store.for_origin("https://a.com/")[0].password, "eski");
+        assert_eq!(store.for_origin("https://c.com/")[0].password, "p\"w\nd");
+        assert!(parse_password_csv("a,b\n1,2\n").is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
