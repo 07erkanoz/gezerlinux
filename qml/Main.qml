@@ -1661,6 +1661,24 @@ ApplicationWindow {
         return Math.max(engineMajor, 159 + Math.max(0, step))
     }
 
+    // Güncel Firefox kimliği (src/adblock_interceptor.cpp firefoxUa() ile aynı hesap)
+    function firefoxUserAgent() {
+        const days = Math.floor((Date.now() - Date.UTC(2025, 11, 9)) / 86400000)
+        const major = 146 + Math.floor(Math.max(0, days) / 28)
+        return "Mozilla/5.0 (X11; Linux x86_64; rv:" + major + ".0) Gecko/20100101 Firefox/" + major + ".0"
+    }
+    function siteQuirkScript() {
+        return "(() => {\n" +
+            "if (!/(^|\\.)accounts\\.google\\.com$/.test(location.hostname)) return;\n" +
+            "const ua = " + JSON.stringify(firefoxUserAgent()) + ";\n" +
+            "const N = Navigator.prototype;\n" +
+            "const def = (k, v) => { try { Object.defineProperty(N, k, { get: () => v, configurable: true, enumerable: true }); } catch (e) {} };\n" +
+            "def('userAgent', ua); def('appVersion', '5.0 (X11)'); def('platform', 'Linux x86_64');\n" +
+            "def('vendor', ''); def('oscpu', 'Linux x86_64'); def('productSub', '20100101');\n" +
+            "def('userAgentData', undefined);\n" +
+            "})();"
+    }
+
     function applyBrowserIdentity(prof) {
         // "QtWebEngine/x" ifadesi bazı sitelerin (Google girişi gibi) tarayıcıyı reddetmesine yol açar.
         let ua = prof.httpUserAgent.replace(/\s*QtWebEngine\/[\d.]+/, "")
@@ -1705,6 +1723,16 @@ ApplicationWindow {
             fillScript.runsOnSubFrames = false
             fillScript.sourceCode = browser.autofill_script()
             prof.userScripts.insert(fillScript)
+
+            // Site uyumluluk kuralları (C++ istek yakalayıcıdaki listeyle aynı): sayfa içi
+            // JavaScript de başlıktakiyle aynı kimliği görsün.
+            const quirkScript = WebEngine.script()
+            quirkScript.name = "gezer-site-quirks"
+            quirkScript.injectionPoint = WebEngineScript.DocumentCreation
+            quirkScript.worldId = WebEngineScript.MainWorld
+            quirkScript.runsOnSubFrames = true
+            quirkScript.sourceCode = siteQuirkScript()
+            prof.userScripts.insert(quirkScript)
 
             const avukatosScript = WebEngine.script()
             avukatosScript.name = "gezer-avukatos-bridge"

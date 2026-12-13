@@ -5,6 +5,7 @@
 #include <QtCore/QFile>
 #include <QtCore/QLibraryInfo>
 #include <QtCore/QTimer>
+#include <QtCore/QDate>
 #include <QtCore/QDateTime>
 #include <QtCore/QHash>
 #include <QtCore/QVariant>
@@ -73,10 +74,18 @@ private:
     // kendisine (first-party) göre uygulanır ki sayfanın bütün istekleri aynı kimliği taşısın.
     struct SiteQuirk {
         const char *host;       // tam alan adı ya da ".ornek.com" ile alt alanlar
-        const char *userAgent;
+        bool firefox;           // Firefox kimliği
     };
-    static constexpr const char *kFirefoxUa =
-        "Mozilla/5.0 (X11; Linux x86_64; rv:149.0) Gecko/20100101 Firefox/149.0";
+    // Güncel Firefox sürümü: 146 (2025-12-09) ve sonra her dört haftada bir yeni sürüm.
+    // Google eski Firefox sürümlerini de reddettiği için sabit yazılmaz. QML'deki
+    // firefoxUserAgent() ile aynı hesap.
+    static QByteArray firefoxUa() {
+        const qint64 days = QDate(2025, 12, 9).daysTo(QDate::currentDate());
+        const int major = 146 + int(qMax<qint64>(0, days) / 28);
+        return QByteArrayLiteral("Mozilla/5.0 (X11; Linux x86_64; rv:") + QByteArray::number(major) +
+               QByteArrayLiteral(".0) Gecko/20100101 Firefox/") + QByteArray::number(major) +
+               QByteArrayLiteral(".0");
+    }
     static bool hostMatches(const QString &host, const char *rule) {
         const QLatin1StringView r(rule);
         if (r.startsWith(QLatin1Char('.')))
@@ -86,7 +95,7 @@ private:
     static void applySiteQuirks(QWebEngineUrlRequestInfo &info) {
         // Google hesabı girişi: "Bu tarayıcı veya uygulama güvenli olmayabilir" engeli.
         static const SiteQuirk quirks[] = {
-            {"accounts.google.com", kFirefoxUa},
+            {"accounts.google.com", true},
         };
         const bool mainFrame = info.resourceType() == QWebEngineUrlRequestInfo::ResourceTypeMainFrame;
         const QString page = (mainFrame ? info.requestUrl() : info.firstPartyUrl()).host();
@@ -94,7 +103,10 @@ private:
             return;
         for (const SiteQuirk &q : quirks) {
             if (hostMatches(page, q.host)) {
-                info.setHttpHeader(QByteArrayLiteral("User-Agent"), QByteArray(q.userAgent));
+                if (q.firefox) {
+                    static const QByteArray ua = firefoxUa();
+                    info.setHttpHeader(QByteArrayLiteral("User-Agent"), ua);
+                }
                 return;
             }
         }
