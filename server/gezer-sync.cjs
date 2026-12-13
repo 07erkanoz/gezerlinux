@@ -304,6 +304,12 @@ async function handle(req, res) {
     const auth = PUBLIC.has(name) ? null : authenticate(req);
     const query = Object.fromEntries(url.searchParams);
     const input = ['POST', 'PUT'].includes(req.method) ? { ...query, ...(await body(req)) } : query;
+    // Gövde beklenirken başka bir cihaz meta.json'u değiştirmiş olabilir: bayat kopyayı yazmamak için
+    // yeniden okunur. Bundan sonrası eşzamanlıdır (rotalarda await yok), okuma-değiştirme-yazma bölünmez.
+    if (auth && input !== query) {
+      try { auth.meta = loadMeta(auth.group); } catch { throw new SyncError('Kimlik doğrulanamadı.', 401); }
+      if (!auth.meta.devices.some((d) => d.id === auth.device)) throw new SyncError('Kimlik doğrulanamadı.', 401);
+    }
     send(200, { ok: true, ...(await route(req, input, auth)) });
   } catch (err) {
     if (err instanceof SyncError) send(err.status, { ok: false, error: err.message, ...err.extra });

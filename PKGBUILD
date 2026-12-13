@@ -27,8 +27,6 @@ package() {
   install -Dm755 "$srcdir/target/release/gezer" "$pkgdir/usr/bin/gezer"
   install -Dm644 "$startdir/gezer.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/gezer.svg"
   install -Dm644 "$startdir/tr.com.lifeos.Gezer.desktop" "$pkgdir/usr/share/applications/tr.com.lifeos.Gezer.desktop"
-  install -dm755 "$pkgdir/usr/share/gezer/extensions"
-  cp -a "$startdir/extensions/." "$pkgdir/usr/share/gezer/extensions/"
   install -dm755 "$pkgdir/usr/share/gezer/assets"
   cp -a "$startdir/assets/." "$pkgdir/usr/share/gezer/assets/"
 }

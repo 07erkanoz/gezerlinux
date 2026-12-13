@@ -217,6 +217,10 @@ impl Job {
             if state == "done" {
                 d.finished = now_ms() / 1000;
             }
+            // Oturum çerezleri yalnız indirme sürerken (ve sürdürülebilirken) gerekir.
+            if state == "done" || state == "cancelled" {
+                d.cookies.clear();
+            }
         }
     }
 
@@ -270,6 +274,13 @@ impl Manager {
                 jobs.iter()
                     .filter_map(|j| j.data.lock().ok().map(|d| d.clone()))
                     .filter(|d| d.state != "cancelled")
+                    .map(|mut d| {
+                        // Biten indirmenin çerezleri diske yazılmaz (eski kayıtlarda kalanlar da silinir).
+                        if d.state == "done" {
+                            d.cookies.clear();
+                        }
+                        d
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -555,17 +566,47 @@ fn agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(12))
         .timeout_read(Duration::from_secs(30))
-        .redirects(8)
+        // Yönlendirmeler request() içinde elle izlenir: çerez başka bir sunucuya taşınmasın.
+        .redirects(0)
         .build()
 }
 
+const MAX_REDIRECTS: usize = 8;
+
 fn request(agent: &ureq::Agent, d: &JobData, range: Option<(u64, Option<u64>)>) -> Result<ureq::Response, String> {
+    let mut target = Url::parse(&d.url).map_err(|_| "Geçersiz adres.".to_string())?;
+    let origin_host = target.host_str().map(str::to_owned);
+    for _ in 0..=MAX_REDIRECTS {
+        // Çerez yalnız indirmenin başladığı sunucuya gider; başka bir alana (CDN) yönlenirse düşer.
+        let same_host = target.host_str().map(str::to_owned) == origin_host;
+        let resp = request_once(agent, d, target.as_str(), same_host, range)?;
+        if !(300..400).contains(&resp.status()) {
+            return Ok(resp);
+        }
+        let Some(next) = resp.header("Location").and_then(|l| target.join(l).ok()) else {
+            return Ok(resp);
+        };
+        if !matches!(next.scheme(), "http" | "https") {
+            return Err("Geçersiz yönlendirme.".into());
+        }
+        target = next;
+    }
+    Err("Çok fazla yönlendirme.".into())
+}
+
+fn request_once(
+    agent: &ureq::Agent,
+    d: &JobData,
+    target: &str,
+    send_cookies: bool,
+    range: Option<(u64, Option<u64>)>,
+) -> Result<ureq::Response, String> {
     let ua = if d.user_agent.is_empty() { "Mozilla/5.0 (X11; Linux x86_64)" } else { &d.user_agent };
-    let mut req = agent.get(&d.url).set("User-Agent", ua).set("Accept", "*/*");
+    let mut req = agent.get(target).set("User-Agent", ua).set("Accept", "*/*");
     if !d.referer.is_empty() {
         req = req.set("Referer", &d.referer);
     }
-    if !d.cookies.is_empty() {
+    if send_cookies && !d.cookies.is_empty() {
         req = req.set("Cookie", &d.cookies);
     }
     if let Some((start, end)) = range {
@@ -897,6 +938,28 @@ fn parse_num(s: &str) -> u64 {
     s.trim().parse::<f64>().map(|v| v.max(0.0) as u64).unwrap_or(0)
 }
 
+/// yt-dlp için geçici, yalnız sahibinin okuyabildiği ayar dosyası; düşünce silinir.
+struct CookieConfig(PathBuf);
+
+impl CookieConfig {
+    fn write(id: &str, cookies: &str) -> Option<Self> {
+        let dir = env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(env::temp_dir);
+        let safe: String = id.chars().filter(char::is_ascii_alphanumeric).collect();
+        let path = dir.join(format!("gezer-ytdlp-{safe}.conf"));
+        // yt-dlp ayar dosyasını kabuk gibi ayrıştırır: çift tırnak içinde \ ve " kaçışlanır.
+        let value = format!("Cookie:{cookies}").replace('\\', "\\\\").replace('"', "\\\"").replace(['\n', '\r'], "");
+        let mut file = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&path).ok()?;
+        writeln!(file, "--add-headers \"{value}\"").ok()?;
+        Some(Self(path))
+    }
+}
+
+impl Drop for CookieConfig {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
 fn run_media(_manager: &'static Manager, job: &Arc<Job>) {
     let Some(ytdlp) = which("yt-dlp") else {
         job.set_state("error", "yt-dlp kurulu değil.");
@@ -927,8 +990,11 @@ fn run_media(_manager: &'static Manager, job: &Arc<Job>) {
     if !d.user_agent.is_empty() {
         cmd.args(["--user-agent", &d.user_agent]);
     }
-    if !d.cookies.is_empty() {
-        cmd.args(["--add-headers", &format!("Cookie:{}", d.cookies)]);
+    // Çerez komut satırına yazılmaz (ps / /proc/<pid>/cmdline herkese açık): yalnız sahibinin
+    // okuyabildiği geçici bir yt-dlp ayar dosyasıyla verilir, işlem bitince silinir.
+    let cookie_config = if d.cookies.is_empty() { None } else { CookieConfig::write(&d.id, &d.cookies) };
+    if let Some(cfg) = &cookie_config {
+        cmd.arg("--config-locations").arg(&cfg.0);
     }
     cmd.arg("--").arg(&d.url).stdout(Stdio::piped()).stderr(Stdio::piped()).stdin(Stdio::null());
     let mut child = match cmd.spawn() {
@@ -1030,5 +1096,39 @@ mod tests {
         assert_eq!(idx, 1);
         assert_eq!(d.segments[0].end + 1, d.segments[1].start);
         assert_eq!(d.segments[1].end, 10 * MIN_SPLIT - 1);
+    }
+
+    #[test]
+    fn cookies_do_not_follow_redirects_to_other_hosts() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let mut seen = Vec::new();
+            for (n, stream) in listener.incoming().take(3).enumerate() {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut cookie = false;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line.to_ascii_lowercase().starts_with("cookie:") { cookie = true; }
+                    if line == "\r\n" || line.is_empty() { break; }
+                }
+                seen.push(cookie);
+                let reply = match n {
+                    0 => format!("HTTP/1.1 302 Found\r\nLocation: /same\r\nContent-Length: 0\r\n\r\n"),
+                    1 => format!("HTTP/1.1 302 Found\r\nLocation: http://localhost:{port}/other\r\nContent-Length: 0\r\n\r\n"),
+                    _ => "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_string(),
+                };
+                stream.write_all(reply.as_bytes()).unwrap();
+            }
+            seen
+        });
+        let d = JobData { url: format!("http://127.0.0.1:{port}/start"), cookies: "sid=gizli".into(), ..Default::default() };
+        let resp = request(&agent(), &d, None).unwrap();
+        assert_eq!(resp.status(), 200);
+        // Aynı sunucuda çerez gider, başka alana yönlenince düşer.
+        assert_eq!(server.join().unwrap(), vec![true, true, false]);
     }
 }

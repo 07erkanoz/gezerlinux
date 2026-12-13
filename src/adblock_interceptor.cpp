@@ -158,6 +158,14 @@ public:
         store->loadAllCookies();
     }
 
+    // RFC 6265 5.1.4: "/app" çerezi "/app" ve "/app/..." yoluna gider, "/app2" yoluna gitmez.
+    static bool pathMatches(const QString &request, const QString &cookie) {
+        if (!request.startsWith(cookie))
+            return false;
+        return request.size() == cookie.size() || cookie.endsWith(QLatin1Char('/')) ||
+               request.at(cookie.size()) == QLatin1Char('/');
+    }
+
     QString headerFor(const QUrl &url) const {
         const QString host = url.host().toLower();
         const QString path = url.path().isEmpty() ? QStringLiteral("/") : url.path();
@@ -172,7 +180,7 @@ public:
             if (domain.isEmpty() || !(host == domain || host.endsWith(QLatin1Char('.') + domain))) {
                 continue;
             }
-            if (!path.startsWith(c.path().isEmpty() ? QStringLiteral("/") : c.path())) {
+            if (!pathMatches(path, c.path().isEmpty() ? QStringLiteral("/") : c.path())) {
                 continue;
             }
             if (c.isSecure() && !secure) {
