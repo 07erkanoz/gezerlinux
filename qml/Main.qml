@@ -440,6 +440,15 @@ ApplicationWindow {
     }
     property bool panelOpen: true
     property string browserLayout: "classic"
+    property bool realGlassBlur: false
+    property real glassBlurAmount: 0.85
+    property real glassTintOpacity: 0.78
+    readonly property bool glassBlurAvailable: GraphicsInfo.api !== GraphicsInfo.Software
+    property string startupTabs: "home"
+    property string restoreTabs: "lazy"
+    property string exitTabs: "remember"
+    property string closeDecision: ""
+    property var preloadQueue: []
     property bool focusPanelOpen: false
     property var fullScreenPage: null
     property int restoreVisibility: Window.Windowed
@@ -500,7 +509,6 @@ ApplicationWindow {
     property var workspaces: []
     property var customShortcuts: []
     property var pendingPermission: null
-    property string pendingPermKind: ""
     property string pendingPermLabel: ""
     property int siteControlVersion: 0
     property var uyapFlows: new Map()
@@ -667,63 +675,125 @@ ApplicationWindow {
         selectSpace(clean)
     }
 
-    function permissionKindName(permType) {
-        switch (permType) {
-            case WebEnginePermission.PermissionType.Notifications: return "notifications"
-            case WebEnginePermission.PermissionType.MediaAudioCapture: return "microphone"
-            case WebEnginePermission.PermissionType.MediaVideoCapture: return "camera"
-            case WebEnginePermission.PermissionType.MediaAudioVideoCapture: return "camera"
-            case WebEnginePermission.PermissionType.Geolocation: return "geolocation"
-            case WebEnginePermission.PermissionType.ClipboardReadWrite: return "clipboard"
-            default: return "other"
-        }
+    readonly property var sitePermissionTypes: [
+        { key: "notifications", label: "Bildirimler", type: WebEnginePermission.PermissionType.Notifications },
+        { key: "camera", label: "Kamera", media: true, type: WebEnginePermission.PermissionType.MediaVideoCapture },
+        { key: "microphone", label: "Mikrofon", media: true, type: WebEnginePermission.PermissionType.MediaAudioCapture },
+        { key: "geolocation", label: "Konum", type: WebEnginePermission.PermissionType.Geolocation },
+        { key: "clipboard", label: "Pano", type: WebEnginePermission.PermissionType.ClipboardReadWrite }
+    ]
+
+    function applySitePermission(permission, index) {
+        if (!permission || !permission.isValid) return
+        if (index === 1) permission.grant()
+        else if (index === 2) permission.deny()
+        else permission.reset()
     }
 
-    function permissionLabelTr(kind) {
-        switch (kind) {
-            case "notifications": return "masaüstü bildirimleri göndermek"
-            case "camera": return "kameranı kullanmak"
-            case "microphone": return "mikrofonunu kullanmak"
-            case "geolocation": return "konumuna erişmek"
-            case "clipboard": return "panoya erişmek"
-            default: return "özel izin kullanmak"
-        }
+    property var privateMediaPermissions: new Map()
+    readonly property var permissionChoices: ["ask", "allow", "deny"]
+
+    function mediaPermissionIndex(profile, origin, item) {
+        if (!profile || !origin) return 0
+        const value = profile.offTheRecord ? privateMediaPermissions.get(origin + "|" + item.key) :
+                                             browser.media_permission(origin, item.key)
+        return Math.max(0, permissionChoices.indexOf(value))
     }
 
-    function handlePermissionRequest(perm) {
-        if (!perm || !perm.isValid) return
-        const origin = perm.origin.toString()
-        const kind = permissionKindName(perm.permissionType)
-        const saved = browser.permission_get(origin, kind)
-        if (saved === "allow") {
-            perm.grant()
-            return
+    function setMediaPermission(profile, origin, item, index) {
+        if (profile.offTheRecord) {
+            const key = origin + "|" + item.key
+            if (index === 0) privateMediaPermissions.delete(key)
+            else privateMediaPermissions.set(key, permissionChoices[index])
+        } else if (!browser.set_media_permission(origin, item.key, permissionChoices[index])) {
+            showToast("Site izin tercihi kaydedilemedi")
+            return false
         }
-        if (saved === "deny") {
-            perm.deny()
-            return
-        }
-        pendingPermission = perm
-        pendingPermKind = kind
-        pendingPermLabel = permissionLabelTr(kind)
+        return true
     }
 
-    function resolvePendingPermission(decision) {
-        if (!pendingPermission) return
-        const origin = pendingPermission.origin.toString()
-        if (decision === "allow") {
-            browser.permission_set(origin, pendingPermKind, "allow")
-            pendingPermission.grant()
-            showToast("İzin verildi: " + siteFor(origin))
-        } else if (decision === "deny") {
-            browser.permission_set(origin, pendingPermKind, "deny")
-            pendingPermission.deny()
-            showToast("Engellendi: " + siteFor(origin))
+    function mediaRequestIndex(profile, origin, type) {
+        if (type !== WebEnginePermission.PermissionType.MediaAudioVideoCapture) {
+            const item = sitePermissionTypes.find(entry => entry.media && entry.type === type)
+            return item ? mediaPermissionIndex(profile, origin, item) : 0
+        }
+        const choices = sitePermissionTypes.filter(entry => entry.media)
+            .map(entry => mediaPermissionIndex(profile, origin, entry))
+        return choices.includes(2) ? 2 : choices.every(index => index === 1) ? 1 : 0
+    }
+
+    function selectSitePermission(profile, origin, item, index) {
+        if (item.media) {
+            if (!setMediaPermission(profile, origin, item, index)) {
+                siteControlVersion++
+                return
+            }
         } else {
-            pendingPermission.deny()
+            applySitePermission(profile.queryPermission(origin, item.type), index)
         }
-        pendingPermission = null
+        if (pendingPermission && pendingPermission.isValid && pendingPermissionSource &&
+                pendingPermissionSource.webProfile === profile &&
+                browser.permission_origin(pendingPermission.origin.toString()) === origin) {
+            const requested = pendingPermission.permissionType
+            if (requested === item.type) {
+                resolvePendingPermission(index === 1 ? "allow" : index === 2 ? "deny" : "dismiss", false)
+            } else if (item.media && requested === WebEnginePermission.PermissionType.MediaAudioVideoCapture) {
+                const combined = mediaRequestIndex(profile, origin, requested)
+                if (combined) resolvePendingPermission(combined === 1 ? "allow" : "deny", false)
+            }
+        }
         siteControlVersion++
+    }
+
+    property var pendingPermissionSource: null
+    function handlePermissionRequest(perm, page) {
+        if (!perm || !perm.isValid) return
+        const origin = browser.permission_origin(perm.origin.toString())
+        const mediaIndex = mediaRequestIndex(page.webProfile, origin, perm.permissionType)
+        if (mediaIndex) {
+            applySitePermission(perm, mediaIndex)
+            return
+        }
+        // A request from a background tab may never inherit the current tab's consent.
+        if (page !== active || pendingPermission) {
+            perm.reset()
+            return
+        }
+        const type = perm.permissionType
+        const item = sitePermissionTypes.find(entry => entry.type === type)
+        switch (type) {
+            case WebEnginePermission.PermissionType.MediaAudioVideoCapture: pendingPermLabel = "Kamera ve mikrofon"; break
+            case WebEnginePermission.PermissionType.DesktopVideoCapture: pendingPermLabel = "Ekran paylaşımı"; break
+            case WebEnginePermission.PermissionType.DesktopAudioVideoCapture: pendingPermLabel = "Ekran ve ses paylaşımı"; break
+            case WebEnginePermission.PermissionType.MouseLock: pendingPermLabel = "Fare imlecini kilitleme"; break
+            case WebEnginePermission.PermissionType.LocalFontsAccess: pendingPermLabel = "Yerel yazı tiplerine erişim"; break
+            default: pendingPermLabel = item ? item.label : "Site izni"; break
+        }
+        pendingPermissionSource = page
+        pendingPermission = perm
+    }
+
+    function resolvePendingPermission(decision, remember) {
+        const permission = pendingPermission
+        const source = pendingPermissionSource
+        const index = decision === "allow" ? 1 : decision === "deny" ? 2 : 0
+        pendingPermission = null
+        pendingPermissionSource = null
+        if (remember !== false && index && permission && permission.isValid && source) {
+            const origin = browser.permission_origin(permission.origin.toString())
+            for (const item of sitePermissionTypes.filter(entry => entry.media)) {
+                if (permission.permissionType === item.type ||
+                    permission.permissionType === WebEnginePermission.PermissionType.MediaAudioVideoCapture)
+                    setMediaPermission(source.webProfile, origin, item, index)
+            }
+        }
+        applySitePermission(permission, index)
+        siteControlVersion++
+    }
+
+    Connections {
+        target: window.pendingPermissionSource
+        function onAddressChanged() { window.resolvePendingPermission("dismiss") }
     }
 
     function openUyapLogin(flow) {
@@ -1215,6 +1285,7 @@ ApplicationWindow {
     function selectPage(page) {
         if (!page)
             return
+        if (pendingPermissionSource && pendingPermissionSource !== page) resolvePendingPermission("dismiss")
         settingsOpen = false
         if (fullScreenPage && page !== fullScreenPage) {
             const previous = fullScreenPage
@@ -1274,6 +1345,7 @@ ApplicationWindow {
         if (endPrivateSession) {
             const previousProfile = incognitoProfileOwner
             incognitoProfile = null
+            privateMediaPermissions.clear()
             incognitoProfileOwner = null
             Qt.callLater(function() { previousProfile.destroy() })
         }
@@ -1532,9 +1604,9 @@ ApplicationWindow {
         queueSave()
     }
 
-    function saveNow() {
+    function saveNow(discardTabs) {
         if (!testing) {
-            const persistent = tabs.filter(p => !p.incognito && !p.authTab)
+            const persistent = discardTabs === true ? [] : tabs.filter(p => !p.incognito && !p.authTab)
             let pinCount = 0
             for (const p of persistent) if (p.pinned) pinCount++
             const pIdx = persistent.indexOf(primary)
@@ -1543,6 +1615,12 @@ ApplicationWindow {
                 dark: dark,
                 themeMode: themeMode,
                 browserLayout: browserLayout,
+                realGlassBlur: realGlassBlur,
+                glassBlurAmount: glassBlurAmount,
+                glassTintOpacity: glassTintOpacity,
+                startupTabs: startupTabs,
+                restoreTabs: restoreTabs,
+                exitTabs: exitTabs,
                 background: backgroundId,
                 wallpaper: customWallpaper.toString(),
                 tabPreviews: tabPreviews,
@@ -1585,6 +1663,12 @@ ApplicationWindow {
                     plainThemes.some(item => item.value === state.themeMode) ? state.themeMode :
                     state.dark === true ? "dark" : state.dark === false ? "light" : "system"
         browserLayout = state.browserLayout === "focus" ? "focus" : "classic"
+        realGlassBlur = state.realGlassBlur === true
+        glassBlurAmount = state.glassBlurAmount ?? 0.85
+        glassTintOpacity = state.glassTintOpacity ?? 0.78
+        startupTabs = state.startupTabs === "resume" ? "resume" : "home"
+        restoreTabs = state.restoreTabs === "eager" ? "eager" : "lazy"
+        exitTabs = ["discard", "ask"].includes(state.exitTabs) ? state.exitTabs : "remember"
         customWallpaper = state.wallpaper || ""
         const knownBackground = backgrounds.some(item => item.id === state.background)
         backgroundId = knownBackground || (state.background === "image" && !!state.wallpaper)
@@ -1615,21 +1699,32 @@ ApplicationWindow {
         const addresses = state.urls || []
         const tabSpaces = state.tabSpaces || []
         const pinnedCount = state.pinnedCount || 0
-        // Önceki sekmeler geri gelir ama yüklenmez (tıklanınca yüklenir); boş "Yeni sekme"ler atılır.
-        // Her açılış temiz bir ana sayfayla başlar; bağlantıyla açıldıysa o bağlantı öne gelir.
-        const restored = []
-        addresses.forEach((address, index) => {
-            if (address || index < pinnedCount)
-                restored.push(createPage(address, index < pinnedCount, false, tabSpaces[index]))
-        })
+        const bySavedIndex = addresses.map((address, index) => (address || index < pinnedCount)
+            ? createPage(address, index < pinnedCount, false, tabSpaces[index]) : null)
+        const restored = bySavedIndex.filter(page => page !== null)
         tabs = restored
+        const initialPage = browser.initial_page()
         let incoming = {}
-        try { incoming = JSON.parse(browser.initial_page()) } catch (e) {}
-        if (!(incoming.urls && incoming.urls.length))
-            selectPage(addTab("", false, false))
-        handleIncoming(browser.initial_page(), false)
-        if (!active)
-            selectPage(addTab("", false, false))
+        try { incoming = JSON.parse(initialPage) } catch (e) {}
+        if (incoming.incognito || (incoming.urls && incoming.urls.length)) {
+            handleIncoming(initialPage, false)
+        } else if (startupTabs === "resume" && restored.length) {
+            const previous = bySavedIndex[state.current] || restored.find(page => page.spaceName === activeSpace) || restored[0]
+            const left = state.split ? bySavedIndex[state.split[0]] : null
+            const right = state.split ? bySavedIndex[state.split[1]] : null
+            activeSpace = previous.spaceName
+            if (left && right && left !== right && (previous === left || previous === right) &&
+                    left.spaceName === right.spaceName) {
+                primary = left
+                secondary = right
+            }
+            selectPage(previous)
+        }
+        if (!active) selectPage(addTab("", false, false))
+        if (restoreTabs === "eager") {
+            preloadQueue = restored.filter(page => page !== primary && page !== secondary && !page.home)
+            if (preloadQueue.length) restorePreload.start()
+        }
         initialized = true
         if (!testing) {
             refreshBookmarks()
@@ -1640,15 +1735,66 @@ ApplicationWindow {
         }
     }
 
-    onClosing: {
-        if (!testing)
-            browser.history_flush()
-        saveNow()
+    Timer {
+        id: restorePreload
+        interval: 350
+        repeat: true
+        onTriggered: {
+            if (!window.preloadQueue.length ||
+                (window.sleepTabs && window.tabs.filter(page => page.hasBeenShown && !page.home).length >= window.maxLiveTabs)) {
+                stop()
+                window.preloadQueue = []
+                return
+            }
+            const page = window.preloadQueue[0]
+            window.preloadQueue = window.preloadQueue.slice(1)
+            if (page && window.tabs.includes(page)) page.hasBeenShown = true
+        }
+    }
+
+    onClosing: function(event) {
+        if (!testing && exitTabs === "ask" && !closeDecision &&
+                tabs.some(page => !page.home && !page.incognito && !page.authTab)) {
+            event.accepted = false
+            closeTabsDialog.open()
+            return
+        }
+        storeTimer.stop()
+        if (!testing) browser.history_flush()
+        saveNow((closeDecision || exitTabs) === "discard")
+    }
+
+    Dialog {
+        id: closeTabsDialog
+        anchors.centerIn: parent
+        modal: true
+        title: "Açık sekmeler"
+        width: 430
+        contentItem: Label {
+            text: "Açık sekmeler bir sonraki oturum için saklansın mı?"
+            color: ink.text
+            wrapMode: Text.WordWrap
+        }
+        background: Rectangle { color: ink.card; border.color: ink.border; radius: 16 }
+        footer: DialogButtonBox {
+            background: Item {}
+            Button { text: "Vazgeç"; DialogButtonBox.buttonRole: DialogButtonBox.RejectRole }
+            Button {
+                text: "Sekmeleri kapat"
+                onClicked: { window.closeDecision = "discard"; closeTabsDialog.close(); window.close() }
+            }
+            Button {
+                text: "Sekmeleri sakla"
+                highlighted: true
+                onClicked: { window.closeDecision = "remember"; closeTabsDialog.close(); window.close() }
+            }
+        }
     }
     Component.onCompleted: Qt.callLater(function() {
         applyFrameShape()
         browser.watch_web_surface(window)
         normalProfile = normalProfileProto.instance()
+        if (!testing) browser.avukatos_notifications_init()
         initProfile(normalProfile, true)
         restoreSession()
     })
@@ -1679,6 +1825,17 @@ ApplicationWindow {
         prof.userScripts.insert(scrollScript)
 
         if (siteIntegration) {
+            prof.isPushServiceEnabled = !testing
+            if (!testing) {
+                const legacy = JSON.parse(browser.legacy_permissions())
+                for (const [origin, decisions] of Object.entries(legacy)) {
+                    for (const item of sitePermissionTypes) {
+                        if (item.media || (decisions[item.key] !== "allow" && decisions[item.key] !== "deny")) continue
+                        applySitePermission(prof.queryPermission(origin, item.type),
+                                            decisions[item.key] === "allow" ? 1 : 2)
+                    }
+                }
+            }
             const fillScript = WebEngine.script()
             fillScript.name = "gezer-autofill"
             fillScript.injectionPoint = WebEngineScript.DocumentReady
@@ -1775,16 +1932,42 @@ ApplicationWindow {
         WebEngineProfilePrototype {}
     }
 
+    property string avukatosNotificationStatus: "Bağlı değil"
+    function acceptAvukatosNotifications(action, key, endpoint) {
+        const accepted = browser.avukatos_notification_change(action, key, endpoint)
+        avukatosNotificationStatus = browser.avukatos_notification_status()
+        if (!accepted) showToast("AvukatOS bildirim ayarı uygulanamadı")
+        else if (action === "bildirimIptal") showToast("AvukatOS bildirimleri kapatıldı")
+        else showToast("AvukatOS bildirim bağlantısı kontrol ediliyor")
+    }
+    Timer {
+        interval: 2000
+        repeat: true
+        running: !window.testing && window.settingsOpen
+        onRunningChanged: if (running) window.avukatosNotificationStatus = browser.avukatos_notification_status()
+        onTriggered: window.avukatosNotificationStatus = browser.avukatos_notification_status()
+    }
+
+    function presentWebNotification(notification) {
+        if (!notification) return
+        if (browser.desktop_notify(notification.title || "Gezer", notification.message || "", "normal"))
+            notification.show()
+        else
+            notification.close()
+    }
+
+    Connections {
+        target: window.incognitoProfile
+        function onDownloadRequested(request) { window.handleDownloadRequest(request, true) }
+        function onPresentNotification(notification) { window.presentWebNotification(notification) }
+    }
+
     Connections {
         target: window.normalProfile
         function onDownloadRequested(request) {
             window.handleDownloadRequest(request, false)
         }
-        function onPresentNotification(notification) {
-            if (!notification) return
-            notification.show()
-            browser.desktop_notify(notification.title || "Gezer", notification.message || "", "normal")
-        }
+        function onPresentNotification(notification) { window.presentWebNotification(notification) }
     }
 
     // Tek örnek (Single Instance) IPC dinleyici
@@ -1853,7 +2036,12 @@ ApplicationWindow {
         running: !window.testing && !!window.active && !window.active.home && !window.active.incognito
         onTriggered: window.refreshMedia()
     }
-    onActiveChanged: { Qt.callLater(refreshMedia); peek() }
+    onActiveChanged: {
+        if (pendingPermissionSource && pendingPermissionSource !== active) resolvePendingPermission("dismiss")
+        if (siteControlsPopup.opened && siteControlsPopup.sourcePage !== active) siteControlsPopup.close()
+        Qt.callLater(refreshMedia)
+        peek()
+    }
 
     // Akış: yeni paylaşım veya sekme bilgisi geldiyse arayüzü yenile.
     Timer {
@@ -1971,27 +2159,31 @@ ApplicationWindow {
     Component { id: tabComponent; BrowserPage {} }
     Item { id: parking; visible: false }
 
-    Rectangle {
+    Item {
+        id: wallpaperBackdrop
         anchors.fill: parent
-        gradient: Gradient {
-            orientation: Gradient.Horizontal
-            GradientStop { position: 0.0; color: window.themeTone ? ink.canvas : window.wallpaperTint(0) }
-            GradientStop { position: 0.48; color: window.themeTone ? ink.canvas : window.wallpaperTint(1) }
-            GradientStop { position: 1.0; color: window.themeTone ? ink.canvas : window.wallpaperTint(2) }
+        Rectangle {
+            anchors.fill: parent
+            gradient: Gradient {
+                orientation: Gradient.Horizontal
+                GradientStop { position: 0.0; color: window.themeTone ? ink.canvas : window.wallpaperTint(0) }
+                GradientStop { position: 0.48; color: window.themeTone ? ink.canvas : window.wallpaperTint(1) }
+                GradientStop { position: 1.0; color: window.themeTone ? ink.canvas : window.wallpaperTint(2) }
+            }
         }
-    }
 
-    // The wallpaper is decoded at a low resolution so its colours remain
-    // visible through the chrome without a window-sized blur render target.
-    Image {
-        anchors.fill: parent
-        source: window.themeTone ? "" : window.micaImage
-        visible: status === Image.Ready && !window.themeTone
-        fillMode: Image.PreserveAspectCrop
-        asynchronous: true
-        sourceSize: Qt.size(36, 24)
-        smooth: true
-        opacity: window.backgroundId === "image" ? (window.dark ? 0.58 : 0.68) : (window.dark ? 0.27 : 0.38)
+        // The wallpaper is decoded at a low resolution so its colours remain
+        // visible through the chrome without a window-sized blur render target.
+        Image {
+            anchors.fill: parent
+            source: window.themeTone ? "" : window.micaImage
+            visible: status === Image.Ready && !window.themeTone
+            fillMode: Image.PreserveAspectCrop
+            asynchronous: true
+            sourceSize: Qt.size(36, 24)
+            smooth: true
+            opacity: window.backgroundId === "image" ? (window.dark ? 0.58 : 0.68) : (window.dark ? 0.27 : 0.38)
+        }
     }
 
     // ── Odak düzeni: çubuğun ne zaman görüneceği ─────────────────────────
@@ -2394,6 +2586,8 @@ ApplicationWindow {
         opacity: window.chromeOpen ? 1 : 0
         visible: opacity > 0.01 && !window.fullScreenPage
         enabled: window.chromeOpen
+        readonly property bool glassActive: window.realGlassBlur && window.glassBlurAvailable &&
+                                            window.chromeOpen && window.webSurfaceExposed
 
         Behavior on opacity {
             enabled: window.focusLayout
@@ -2428,12 +2622,89 @@ ApplicationWindow {
             }
         }
 
+        // Capture only a shallow strip and never include the toolbar itself.
+        // In Classic the source strip begins immediately below the docked toolbar.
+        Loader {
+            anchors.fill: parent
+            active: window.realGlassBlur && window.glassBlurAvailable
+            visible: browserChrome.glassActive
+            sourceComponent: Item {
+                objectName: "toolbarGlassBlur"
+                readonly property int sampleTop: window.focusLayout ? window.focusTop : 0
+                ShaderEffectSource {
+                    id: glassSource
+                    sourceItem: window.settingsOpen ? wallpaperBackdrop : pageSurface
+                    sourceRect: Qt.rect(browserChrome.x,
+                        window.focusLayout || window.settingsOpen ? parent.sampleTop : browserChrome.height,
+                        width, height)
+                    width: parent.width
+                    height: parent.height
+                    textureSize: Qt.size(Math.max(1, Math.ceil(width / 3)), Math.max(1, Math.ceil(height / 3)))
+                    live: false
+                    visible: false
+                    Component.onCompleted: if (browserChrome.glassActive) scheduleUpdate()
+                    onSourceRectChanged: if (browserChrome.glassActive) scheduleUpdate()
+                    onSourceItemChanged: if (browserChrome.glassActive) scheduleUpdate()
+                }
+                Connections {
+                    target: browserChrome
+                    function onGlassActiveChanged() {
+                        if (browserChrome.glassActive) glassSource.scheduleUpdate()
+                    }
+                }
+                Rectangle {
+                    id: glassMask
+                    anchors.fill: parent
+                    visible: false
+                    color: "white"
+                    radius: window.focusLayout ? 19 : 0
+                    layer.enabled: true
+                }
+                MultiEffect {
+                    anchors.fill: parent
+                    source: glassSource
+                    blurEnabled: true
+                    blur: window.glassBlurAmount
+                    blurMax: 48
+                    blurMultiplier: 1.25
+                    autoPaddingEnabled: false
+                    maskEnabled: window.focusLayout
+                    maskSource: glassMask
+                }
+                Timer {
+                    interval: 125
+                    repeat: true
+                    running: browserChrome.glassActive && Qt.application.state === Qt.ApplicationActive
+                    onTriggered: glassSource.scheduleUpdate()
+                }
+            }
+        }
         Rectangle {
             anchors.fill: parent
-            visible: window.focusLayout
+            visible: window.focusLayout && !browserChrome.glassActive
             radius: 19
             color: ink.focusChrome
             border.color: ink.focusBorder
+        }
+        Rectangle {
+            anchors.fill: parent
+            visible: browserChrome.glassActive
+            radius: window.focusLayout ? 19 : 0
+            id: chromeGlassTint
+            readonly property color tint: Qt.tint(ink.focusChrome,
+                Qt.rgba(ink.accent.r, ink.accent.g, ink.accent.b, 0.07))
+            readonly property color sheen: Qt.lighter(tint, window.dark ? 1.21 : 1.055)
+            gradient: Gradient {
+                GradientStop {
+                    position: 0
+                    color: Qt.rgba(chromeGlassTint.sheen.r, chromeGlassTint.sheen.g, chromeGlassTint.sheen.b, window.glassTintOpacity)
+                }
+                GradientStop {
+                    position: 1
+                    color: Qt.rgba(chromeGlassTint.tint.r, chromeGlassTint.tint.g, chromeGlassTint.tint.b, window.glassTintOpacity)
+                }
+            }
+            border.color: window.focusLayout ? ink.focusBorder : "transparent"
         }
 
         ColumnLayout {
@@ -2444,7 +2715,7 @@ ApplicationWindow {
 
             // Sekme şeridi
             Rectangle {
-                color: window.focusLayout ? "transparent" : ink.tabStripBg
+                color: window.focusLayout || browserChrome.glassActive ? "transparent" : ink.tabStripBg
                 Layout.fillWidth: true
                 Layout.preferredHeight: 47
 
@@ -2558,7 +2829,7 @@ ApplicationWindow {
 
             // Araç çubuğu
             Rectangle {
-                color: window.focusLayout ? "transparent" : ink.toolbarBg
+                color: window.focusLayout || browserChrome.glassActive ? "transparent" : ink.toolbarBg
                 Layout.fillWidth: true
                 Layout.preferredHeight: 46
 
@@ -2602,7 +2873,7 @@ ApplicationWindow {
                     onQueryEdited: text => window.updateSuggestions(text)
                     onSiteControlsRequested: {
                         window.siteControlVersion++
-                        siteControlsPopup.open()
+                        siteControlsPopup.openFor(window.active)
                     }
                     onReaderModeRequested: if (window.active) window.active.toggleReaderMode()
                     onExtensionsRequested: extensionsDrawer.open()
@@ -2613,7 +2884,7 @@ ApplicationWindow {
             Rectangle {
                 id: bookmarkBar
                 visible: window.bookmarksBar && window.bookmarkFolderList.length + window.bookmarksList.length > 0 && !!window.active && !window.active.incognito
-                color: window.focusLayout ? "transparent" : ink.toolbarBg
+                color: window.focusLayout || browserChrome.glassActive ? "transparent" : ink.toolbarBg
                 Layout.fillWidth: true
                 Layout.preferredHeight: visible ? 34 : 0
 
@@ -2898,6 +3169,7 @@ ApplicationWindow {
     }
 
     ColumnLayout {
+        id: pageSurface
         anchors.fill: parent
         spacing: 0
 
@@ -2933,7 +3205,7 @@ ApplicationWindow {
                     font.pixelSize: 13
                     elide: Text.ElideRight
                     text: window.pendingPermission
-                          ? (window.siteFor(window.pendingPermission.origin.toString()) + " " + window.pendingPermLabel + " istiyor.")
+                          ? (window.siteFor(window.pendingPermission.origin.toString()) + " şu izni istiyor: " + window.pendingPermLabel)
                           : ""
                 }
                 ControlButton { ink: ink; chosen: true; text: "İzin ver"; onClicked: window.resolvePendingPermission("allow") }
@@ -3773,7 +4045,7 @@ ApplicationWindow {
                 font.pixelSize: 12
                 text: window.importSources.length
                       ? "Bu bilgisayarda bulunan tarayıcılar. Aynı adres Gezer'de varsa tekrar eklenmez; klasörler korunur."
-                      : "Bu bilgisayarda yer imi olan başka bir tarayıcı bulunamadı. Dışa aktarılmış bir HTML dosyasından alabilirsin."
+                      : "Desteklenen bir tarayıcı veya profil bulunamadı. Yer imlerini HTML dosyasından aktarabilirsin."
             }
             ListView {
                 Layout.fillWidth: true
@@ -3811,9 +4083,20 @@ ApplicationWindow {
                                 text: sourceRow.modelData.browser + (sourceRow.modelData.profile ? " · " + sourceRow.modelData.profile : "")
                                 color: ink.text; font.pixelSize: 13; font.weight: Font.DemiBold; elide: Text.ElideRight
                             }
-                            Label { text: sourceRow.modelData.count + " yer imi"; color: ink.muted; font.pixelSize: 11 }
+                            Label {
+                                text: sourceRow.modelData.count > 0 ? sourceRow.modelData.count + " yer imi" :
+                                      "Aktarılabilir yer imi yok"
+                                color: ink.muted
+                                font.pixelSize: 11
+                            }
                         }
-                        ControlButton { ink: ink; chosen: true; text: "Aktar"; onClicked: window.importFrom(sourceRow.modelData) }
+                        ControlButton {
+                            ink: ink
+                            enabled: sourceRow.modelData.count > 0
+                            chosen: enabled
+                            text: "Aktar"
+                            onClicked: window.importFrom(sourceRow.modelData)
+                        }
                     }
                 }
             }
@@ -4132,18 +4415,28 @@ ApplicationWindow {
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         background: Rectangle { radius: 14; color: ink.card; border.color: ink.border }
 
-        readonly property string currentUrl: window.active ? window.active.address : ""
+        property string currentUrl: ""
+        property string origin: ""
+        property var profile: null
+        property var sourcePage: null
+        function openFor(page) {
+            if (!page || !page.webProfile) return
+            currentUrl = page.address
+            origin = browser.permission_origin(currentUrl)
+            if (!origin) return
+            profile = page.webProfile
+            sourcePage = page
+            open()
+        }
+        onClosed: { profile = null; sourcePage = null }
+        Connections {
+            target: siteControlsPopup.sourcePage
+            function onAddressChanged() { siteControlsPopup.close() }
+        }
         readonly property bool siteAllowed: {
             const _v = window.siteControlVersion
             return currentUrl ? browser.adblock_is_site_allowed(currentUrl) : false
         }
-        readonly property var sitePerms: {
-            const _v = window.siteControlVersion
-            if (!currentUrl) return ({})
-            try { return JSON.parse(browser.permissions_for_origin(currentUrl)) }
-            catch (e) { return ({}) }
-        }
-
         contentItem: ColumnLayout {
             spacing: 10
             Label {
@@ -4172,11 +4465,12 @@ ApplicationWindow {
                 ControlButton {
                     ink: ink
                     chosen: !siteControlsPopup.siteAllowed
+                    enabled: !!siteControlsPopup.profile && !siteControlsPopup.profile.offTheRecord
                     text: siteControlsPopup.siteAllowed ? "Kapalı" : "Açık"
                     onClicked: {
                         browser.adblock_set_site_allowed(siteControlsPopup.currentUrl, !siteControlsPopup.siteAllowed)
                         window.siteControlVersion++
-                        if (window.active) window.active.reload()
+                        if (siteControlsPopup.sourcePage) siteControlsPopup.sourcePage.reload()
                     }
                 }
             }
@@ -4185,26 +4479,37 @@ ApplicationWindow {
             Label { text: "Site izinleri"; color: ink.muted; font.pixelSize: 12; font.weight: Font.DemiBold }
 
             Repeater {
-                model: [
-                    { key: "notifications", label: "🔔 Bildirimler" },
-                    { key: "camera", label: "📷 Kamera" },
-                    { key: "microphone", label: "🎙 Mikrofon" },
-                    { key: "geolocation", label: "📍 Konum" }
-                ]
+                model: window.sitePermissionTypes
                 RowLayout {
                     required property var modelData
                     Layout.fillWidth: true
-                    readonly property string state: siteControlsPopup.sitePerms[modelData.key] || "ask"
+                    readonly property var permission: {
+                        const revision = window.siteControlVersion
+                        return siteControlsPopup.profile && siteControlsPopup.origin
+                            ? siteControlsPopup.profile.queryPermission(siteControlsPopup.origin, modelData.type) : null
+                    }
                     Label { text: modelData.label; color: ink.text; font.pixelSize: 13; Layout.fillWidth: true }
-                    ControlButton {
-                        ink: window.ink
-                        chosen: state === "allow"
-                        text: state === "allow" ? "İzinli" : state === "deny" ? "Engelli" : "Sor"
-                        onClicked: {
-                            const next = state === "allow" ? "deny" : state === "deny" ? "ask" : "allow"
-                            browser.permission_set(siteControlsPopup.currentUrl, modelData.key, next)
-                            window.siteControlVersion++
+                    ComboBox {
+                        model: ["Sor", "İzin ver", "Engelle"]
+                        enabled: modelData.media === true ? !!siteControlsPopup.profile :
+                                 !!parent.permission && parent.permission.isValid
+                        currentIndex: {
+                            const revision = window.siteControlVersion
+                            if (modelData.media)
+                                return window.mediaPermissionIndex(siteControlsPopup.profile, siteControlsPopup.origin, modelData)
+                            if (!enabled) return 0
+                            return parent.permission.state === WebEnginePermission.State.Granted ? 1 :
+                                   parent.permission.state === WebEnginePermission.State.Denied ? 2 : 0
                         }
+                        palette.button: ink.panel
+                        palette.buttonText: ink.text
+                        palette.base: ink.card
+                        palette.text: ink.text
+                        palette.highlight: ink.accentSoft
+                        palette.highlightedText: ink.text
+                        Accessible.name: modelData.label
+                        onActivated: index => window.selectSitePermission(siteControlsPopup.profile,
+                            siteControlsPopup.origin, modelData, index)
                     }
                 }
             }

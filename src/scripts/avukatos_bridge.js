@@ -8,6 +8,7 @@
     if (!ALLOWED.has(window.location.origin)) return;
 
     const origin = window.location.origin;
+    const notifications = /^https:\/\/(www\.)?avukatos\.com\.tr$/.test(origin);
     const documentId = crypto.randomUUID();
     const emit = console.info.bind(console);
     const send = (prefix, message) => emit(prefix + JSON.stringify({ ...message, documentId }));
@@ -74,6 +75,7 @@
             "imzaKodu",
             "oturumSuresi",
             "yanBolme",
+            ...(notifications ? ["bildirim"] : []),
         ]);
 
         const ISLEMLER = new Set([
@@ -86,7 +88,13 @@
             yetenekler: YETENEKLER,
             gonder: (mesaj) => {
                 try {
-                    if (!mesaj || !ISLEMLER.has(mesaj.t)) return;
+                    if (!mesaj) return;
+                    if (notifications && (mesaj.t === "bildirimAbone" || mesaj.t === "bildirimIptal")) {
+                        window.postMessage({ channel: "gezer-avukatos-notifications",
+                            action: mesaj.t, key: mesaj.anahtar, endpoint: mesaj.uc }, origin);
+                        return;
+                    }
+                    if (!ISLEMLER.has(mesaj.t)) return;
                     send("__GEZER_AVUKATOS__:", mesaj);
                 } catch (_) {}
             },

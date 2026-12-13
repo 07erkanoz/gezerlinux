@@ -1,11 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::HashMap,
-    fs,
-    io::Write,
-    os::unix::fs::OpenOptionsExt,
-    path::PathBuf,
-};
+use std::{collections::HashMap, fs, io::Write, os::unix::fs::OpenOptionsExt, path::PathBuf};
 use url::Url;
 
 #[derive(Serialize, Deserialize, Default, Clone)]
@@ -48,7 +42,9 @@ impl PermissionStore {
         if let Some(parent) = self.path.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        let tmp = self.path.with_extension(format!("{}.tmp", std::process::id()));
+        let tmp = self
+            .path
+            .with_extension(format!("{}.tmp", std::process::id()));
         let res = (|| -> std::io::Result<()> {
             let mut f = fs::OpenOptions::new()
                 .write(true)
@@ -69,6 +65,9 @@ impl PermissionStore {
 
     /// "allow" | "deny" | "ask"
     pub fn get(&self, url: &str, kind: &str) -> String {
+        if !matches!(kind, "camera" | "microphone") {
+            return "ask".into();
+        }
         let Some(origin) = origin_of(url) else {
             return "ask".into();
         };
@@ -81,6 +80,9 @@ impl PermissionStore {
     }
 
     pub fn set(&self, url: &str, kind: &str, decision: &str) -> bool {
+        if !matches!(kind, "camera" | "microphone") {
+            return false;
+        }
         let Some(origin) = origin_of(url) else {
             return false;
         };
@@ -103,10 +105,23 @@ impl PermissionStore {
         self.write(&file)
     }
 
-    pub fn for_origin(&self, url: &str) -> HashMap<String, String> {
-        let Some(origin) = origin_of(url) else {
-            return HashMap::new();
-        };
-        self.read().sites.remove(&origin).unwrap_or_default()
+    pub fn take_legacy(&self) -> HashMap<String, HashMap<String, String>> {
+        let mut file = self.read();
+        let mut migrated = HashMap::new();
+        for (origin, entries) in &mut file.sites {
+            for kind in ["notifications", "geolocation", "clipboard"] {
+                if let Some(decision) = entries.remove(kind) {
+                    migrated
+                        .entry(origin.clone())
+                        .or_insert_with(HashMap::new)
+                        .insert(kind.to_string(), decision);
+                }
+            }
+        }
+        if !migrated.is_empty() {
+            file.sites.retain(|_, entries| !entries.is_empty());
+            let _ = self.write(&file);
+        }
+        migrated
     }
 }

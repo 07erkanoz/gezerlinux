@@ -7,11 +7,28 @@
 
     let receiver = null;
     let pending = null;
+    let pendingNotification = null;
+    if (/^https:\/\/(www\.)?avukatos\.com\.tr$/.test(location.origin)) {
+        addEventListener("message", (event) => {
+            const message = event.data;
+            if (event.source !== window || event.origin !== location.origin ||
+                message?.channel !== "gezer-avukatos-notifications") return;
+            const { action, key, endpoint } = message;
+            if (action !== "bildirimIptal" &&
+                (action !== "bildirimAbone" || typeof key !== "string" || key.length !== 43 ||
+                 typeof endpoint !== "string" || endpoint.length > 80)) return;
+            const args = [location.origin, action, key || "", endpoint || ""];
+            if (receiver) receiver.avukatosNotification(...args);
+            else pendingNotification = args;
+        });
+    }
     if (typeof QWebChannel === "function" && globalThis.qt?.webChannelTransport) {
         new QWebChannel(qt.webChannelTransport, (channel) => {
             receiver = channel.objects.credentials;
             if (receiver && pending) receiver.capture(...pending);
             pending = null;
+            if (receiver && pendingNotification) receiver.avukatosNotification(...pendingNotification);
+            pendingNotification = null;
         });
     }
 

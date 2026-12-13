@@ -122,7 +122,7 @@ RowLayout {
                 }
                 Tip {
                     visible: secMouse.containsMouse
-                    text: (bar.isHttps ? "Güvenli (HTTPS)" : "Güvensiz (HTTP)") + " — Site denetimi & izinler"
+                    text: (bar.isHttps ? "HTTPS" : "Şifrelenmemiş HTTP") + " · Site denetimi ve izinler"
                 }
             }
 

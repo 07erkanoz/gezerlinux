@@ -209,6 +209,12 @@ Item {
                             property QtObject receiver: QtObject {
                                 id: credentialReceiver
                                 WebChannel.id: "credentials"
+                                function avukatosNotification(origin: string, action: string, key: string, endpoint: string) {
+                                    if (page.incognito || page.authTab || page.hostWindow.testing ||
+                                        !["https://avukatos.com.tr", "https://www.avukatos.com.tr"].includes(origin) ||
+                                        page.hostWindow.api.permission_origin(webView.url.toString()) !== origin) return
+                                    page.hostWindow.acceptAvukatosNotifications(action, key, endpoint)
+                                }
                                 function capture(origin: string, username: string, password: string) {
                                     if (!page.incognito && !page.authTab)
                                         page.hostWindow.handleCapturedCredential({ origin, username, password })
@@ -273,7 +279,7 @@ Item {
                     Qt.callLater(function() { if (web.item) web.item.reload() })
                 }
                 onPermissionRequested: function(permissionRequest) {
-                    page.hostWindow.handlePermissionRequest(permissionRequest)
+                    page.hostWindow.handlePermissionRequest(permissionRequest, page)
                 }
                 onPdfPrintingFinished: function(filePath, success) {
                     if (success)

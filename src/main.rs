@@ -1,5 +1,6 @@
 mod adblock;
 mod avukatos;
+mod avukatos_notifications;
 mod browser;
 mod downloads;
 mod favicon;
@@ -63,6 +64,7 @@ fn main() -> ExitCode {
             .as_mut()
             .set_application_version(&QString::from(env!("CARGO_PKG_VERSION")));
         QGuiApplication::set_desktop_file_name(&QString::from("tr.com.lifeos.Gezer"));
+        browser::install_turkish_translations();
     }
     if !smoke {
         downloads::Manager::global().start_pending();

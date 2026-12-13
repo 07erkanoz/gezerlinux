@@ -18,8 +18,8 @@ use std::{
     io::Write,
     path::PathBuf,
     pin::Pin,
-    process::Command,
-    sync::{Mutex, OnceLock},
+    process::{Command, Stdio},
+    sync::{Mutex, OnceLock, atomic::{AtomicI32, Ordering}},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use url::{Url, form_urlencoded};
@@ -40,6 +40,10 @@ mod ffi {
         #[namespace = "GezerBridge"]
         #[rust_name = "prepare_windows_cpp"]
         fn prepareWindows();
+
+        #[namespace = "GezerBridge"]
+        #[rust_name = "install_turkish_translations_cpp"]
+        fn installTurkishTranslations();
 
         #[namespace = "GezerBridge"]
         #[rust_name = "watch_web_surface_cpp"]
@@ -109,16 +113,13 @@ mod ffi {
 
         // Site izinleri & Masaüstü bildirimleri
         #[qinvokable]
-        fn permission_get(self: &Browser, url: &QString, kind: &QString) -> QString;
+        fn permission_origin(self: &Browser, url: &QString) -> QString;
         #[qinvokable]
-        fn permission_set(
-            self: Pin<&mut Browser>,
-            url: &QString,
-            kind: &QString,
-            decision: &QString,
-        ) -> bool;
+        fn media_permission(self: &Browser, origin: &QString, kind: &QString) -> QString;
         #[qinvokable]
-        fn permissions_for_origin(self: &Browser, url: &QString) -> QString;
+        fn set_media_permission(self: &Browser, origin: &QString, kind: &QString, choice: &QString) -> bool;
+        #[qinvokable]
+        fn legacy_permissions(self: &Browser) -> QString;
         #[qinvokable]
         fn desktop_notify(
             self: &Browser,
@@ -126,6 +127,18 @@ mod ffi {
             body: &QString,
             urgency: &QString,
         ) -> bool;
+
+        #[qinvokable]
+        fn avukatos_notification_status(self: &Browser) -> QString;
+        #[qinvokable]
+        fn avukatos_notifications_init(self: &Browser);
+        #[qinvokable]
+        fn avukatos_notification_change(self: &Browser, action: &QString, key: &QString, endpoint: &QString) -> bool;
+
+        #[qinvokable]
+        fn test_desktop_notification(self: &Browser);
+        #[qinvokable]
+        fn desktop_test_result(self: &Browser) -> i32;
 
         // AvukatOS hatırlatma & takvim (.ics)
         #[qinvokable]
@@ -339,6 +352,10 @@ mod ffi {
     }
 }
 
+pub(crate) fn install_turkish_translations() {
+    ffi::install_turkish_translations_cpp();
+}
+
 pub(crate) fn initialize() {
     ffi::initialize();
     ffi::prepare_windows_cpp();
@@ -355,6 +372,18 @@ struct Session {
     theme_mode: String,
     #[serde(rename = "browserLayout")]
     browser_layout: String,
+    #[serde(rename = "realGlassBlur")]
+    real_glass_blur: bool,
+    #[serde(rename = "glassBlurAmount")]
+    glass_blur_amount: Option<f64>,
+    #[serde(rename = "glassTintOpacity")]
+    glass_tint_opacity: Option<f64>,
+    #[serde(rename = "startupTabs")]
+    startup_tabs: String,
+    #[serde(rename = "restoreTabs")]
+    restore_tabs: String,
+    #[serde(rename = "exitTabs")]
+    exit_tabs: String,
     background: String,
     wallpaper: String,
     #[serde(rename = "tabPreviews")]
@@ -573,6 +602,8 @@ fn chromium_version() -> String {
 
 impl Session {
     fn clean(mut self) -> Self {
+        self.glass_blur_amount = self.glass_blur_amount.map(|amount| amount.clamp(0.15, 1.0));
+        self.glass_tint_opacity = self.glass_tint_opacity.map(|opacity| opacity.clamp(0.35, 0.95));
         if !Url::parse(&self.wallpaper).is_ok_and(|url| url.to_file_path().is_ok()) {
             self.wallpaper.clear();
         }
@@ -655,16 +686,30 @@ fn permission_store() -> Option<PermissionStore> {
     Some(PermissionStore::new(config_dir()?))
 }
 
-fn send_desktop_notification(title: &str, body: &str, urgency: &str) -> bool {
-    let urg = match urgency {
+fn notification_command(title: &str, body: &str, urgency: &str) -> Command {
+    let urgency = match urgency {
         "low" | "normal" | "critical" => urgency,
         _ => "normal",
     };
-    Command::new("notify-send")
-        .args(["-a", "Gezer", "-i", "gezer", "-u", urg, "--", title, body])
-        .spawn()
-        .is_ok()
+    let body = body.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let mut command = Command::new("notify-send");
+    command
+        .args(["-a", "Gezer", "-i", "gezer", "-u", urgency, "--", title, &body])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command
 }
+
+pub(crate) fn send_desktop_notification(title: &str, body: &str, urgency: &str) -> bool {
+    if let Ok(mut child) = notification_command(title, body, urgency).spawn() {
+        std::thread::spawn(move || { let _ = child.wait(); });
+        true
+    } else {
+        false
+    }
+}
+
+static DESKTOP_TEST_RESULT: AtomicI32 = AtomicI32::new(0);
 
 static ACTIVE_REMINDERS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 
@@ -890,33 +935,53 @@ impl ffi::Browser {
         AdblockEngine::global().rule_count() as i64
     }
 
-    fn permission_get(&self, url: &QString, kind: &QString) -> QString {
-        let d = permission_store()
-            .map(|p| p.get(&url.to_string(), &kind.to_string()))
-            .unwrap_or_else(|| "ask".into());
-        QString::from(d.as_str())
+    fn permission_origin(&self, url: &QString) -> QString {
+        QString::from(crate::permissions::origin_of(&url.to_string()).unwrap_or_default().as_str())
     }
 
-    fn permission_set(
-        self: Pin<&mut Self>,
-        url: &QString,
-        kind: &QString,
-        decision: &QString,
-    ) -> bool {
-        permission_store().is_some_and(|p| {
-            p.set(&url.to_string(), &kind.to_string(), &decision.to_string())
-        })
+    fn media_permission(&self, origin: &QString, kind: &QString) -> QString {
+        let choice = permission_store().map(|store| store.get(&origin.to_string(), &kind.to_string()));
+        QString::from(choice.as_deref().unwrap_or("ask"))
     }
 
-    fn permissions_for_origin(&self, url: &QString) -> QString {
-        let map = permission_store()
-            .map(|p| p.for_origin(&url.to_string()))
-            .unwrap_or_default();
-        QString::from(serde_json::to_string(&map).unwrap_or_else(|_| "{}".into()).as_str())
+    fn set_media_permission(&self, origin: &QString, kind: &QString, choice: &QString) -> bool {
+        permission_store().is_some_and(|store| store.set(&origin.to_string(), &kind.to_string(), &choice.to_string()))
+    }
+
+    fn legacy_permissions(&self) -> QString {
+        let sites = permission_store().map(|store| store.take_legacy()).unwrap_or_default();
+        QString::from(serde_json::to_string(&sites).unwrap_or_else(|_| "{}".into()).as_str())
     }
 
     fn desktop_notify(&self, title: &QString, body: &QString, urgency: &QString) -> bool {
         send_desktop_notification(&title.to_string(), &body.to_string(), &urgency.to_string())
+    }
+
+    fn test_desktop_notification(&self) {
+        DESKTOP_TEST_RESULT.store(0, Ordering::Relaxed);
+        std::thread::spawn(|| {
+            let result = notification_command("Gezer", "Masaüstü bildirim denemesi", "normal")
+                .status().is_ok_and(|status| status.success());
+            DESKTOP_TEST_RESULT.store(if result { 1 } else { -1 }, Ordering::Relaxed);
+        });
+    }
+
+    fn desktop_test_result(&self) -> i32 {
+        DESKTOP_TEST_RESULT.load(Ordering::Relaxed)
+    }
+
+    fn avukatos_notification_status(&self) -> QString {
+        QString::from(crate::avukatos_notifications::status())
+    }
+
+    fn avukatos_notifications_init(&self) {
+        if let Some(dir) = config_dir() {
+            crate::avukatos_notifications::start(&dir);
+        }
+    }
+
+    fn avukatos_notification_change(&self, action: &QString, key: &QString, endpoint: &QString) -> bool {
+        crate::avukatos_notifications::change(&action.to_string(), &key.to_string(), &endpoint.to_string())
     }
 
     fn avukatos_schedule_reminder(

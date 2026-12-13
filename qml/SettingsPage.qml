@@ -51,6 +51,21 @@ ScrollView {
         palette.windowText: settingsPage.ink.text
     }
 
+    Timer {
+        id: desktopNotificationTest
+        interval: 150
+        repeat: true
+        property int elapsed: 0
+        onTriggered: {
+            const result = settingsPage.api.desktop_test_result()
+            if (result === 0 && ++elapsed < 40) return
+            stop()
+            settingsPage.hostWindow.showToast(result === 1 ? "Masaüstü hizmeti bildirimi kabul etti" :
+                                              result < 0 ? "Masaüstü bildirim hizmetine ulaşılamadı" :
+                                                           "Masaüstü bildirim hizmeti yanıt vermedi")
+        }
+    }
+
     contentWidth: availableWidth
     clip: true
     ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
@@ -87,6 +102,31 @@ ScrollView {
                 iconName: "close"
                 hint: "Ayarları kapat (Esc)"
                 onClicked: settingsPage.hostWindow.settingsOpen = false
+            }
+        }
+
+        component SessionChoice: RowLayout {
+            required property string title
+            required property var choices
+            required property string preference
+            Layout.fillWidth: true
+            Label {
+                text: parent.title
+                Layout.fillWidth: true
+                color: settingsPage.ink.text
+                wrapMode: Text.WordWrap
+            }
+            ComboBox {
+                Layout.preferredWidth: 205
+                model: parent.choices
+                textRole: "label"
+                valueRole: "value"
+                currentIndex: model.findIndex(choice => choice.value === settingsPage.hostWindow[parent.preference])
+                Accessible.name: parent.title
+                onActivated: {
+                    settingsPage.hostWindow[parent.preference] = currentValue
+                    settingsPage.hostWindow.savePreferenceNow()
+                }
             }
         }
 
@@ -167,6 +207,58 @@ ScrollView {
                                 settingsPage.hostWindow.themeMode = modelData.value
                                 settingsPage.hostWindow.savePreferenceNow()
                             }
+                        }
+                    }
+                }
+
+                Toggle {
+                    objectName: "themeGlassBlur"
+                    text: "Cam blur"
+                    checked: settingsPage.hostWindow.realGlassBlur
+                    onToggled: {
+                        settingsPage.hostWindow.realGlassBlur = checked
+                        settingsPage.hostWindow.savePreferenceNow()
+                    }
+                }
+                Hint {
+                    text: settingsPage.hostWindow.glassBlurAvailable
+                          ? "Klasik ve Odak üst panelinde, seçili temanın rengiyle uygulanır."
+                          : "Donanım hızlandırması kapalı. Bu oturumda düz panel kullanılıyor."
+                }
+
+                Repeater {
+                    model: [
+                        { title: "Bulanıklık gücü", preference: "glassBlurAmount", min: 0.15, max: 1.0 },
+                        { title: "Cam matlığı", preference: "glassTintOpacity", min: 0.35, max: 0.95 }
+                    ]
+                    delegate: RowLayout {
+                        id: glassSetting
+                        required property var modelData
+                        Layout.fillWidth: true
+                        visible: settingsPage.hostWindow.realGlassBlur && settingsPage.hostWindow.glassBlurAvailable
+                        Label {
+                            text: glassSetting.modelData.title
+                            color: settingsPage.ink.text
+                            Layout.preferredWidth: 120
+                        }
+                        Slider {
+                            id: glassSlider
+                            Layout.fillWidth: true
+                            from: glassSetting.modelData.min
+                            to: glassSetting.modelData.max
+                            stepSize: 0.01
+                            value: settingsPage.hostWindow[glassSetting.modelData.preference]
+                            Accessible.name: glassSetting.modelData.title
+                            onMoved: {
+                                settingsPage.hostWindow[glassSetting.modelData.preference] = value
+                                settingsPage.hostWindow.queueSave()
+                            }
+                        }
+                        Label {
+                            text: "%" + Math.round(glassSlider.value * 100)
+                            color: settingsPage.ink.muted
+                            Layout.preferredWidth: 42
+                            horizontalAlignment: Text.AlignRight
                         }
                     }
                 }
@@ -298,6 +390,44 @@ ScrollView {
                     text: settingsPage.hostWindow.backgroundId === "image" ? "Görseli değiştir…" : "Görsel seç…"
                     chosen: settingsPage.hostWindow.backgroundId === "image"
                     onClicked: settingsPage.hostWindow.chooseWallpaper()
+                }
+            }
+        }
+
+        Heading { text: "Açılış ve çıkış" }
+        Card {
+            SessionChoice {
+                title: "Açılışta göster"
+                preference: "startupTabs"
+                choices: [{ label: "Ana sayfa", value: "home" }, { label: "Kaldığın sekme", value: "resume" }]
+            }
+            SessionChoice {
+                title: "Geri gelen sekmeleri yükle"
+                preference: "restoreTabs"
+                choices: [{ label: "Seçildiğinde", value: "lazy" }, { label: "Açılışta sırayla", value: "eager" }]
+            }
+            SessionChoice {
+                title: "Çıkışta açık sekmeler"
+                preference: "exitTabs"
+                choices: [{ label: "Sakla", value: "remember" }, { label: "Kapat", value: "discard" },
+                          { label: "Her çıkışta sor", value: "ask" }]
+            }
+            Hint { text: "Gizli sekmeler oturuma kaydedilmez. Bellek sınırı dolarsa kalan sekmeler seçildiğinde yüklenir." }
+        }
+
+        Heading { text: "Bildirimler" }
+        Card {
+            Label { text: "AvukatOS"; color: settingsPage.ink.text; font.weight: Font.DemiBold }
+            Hint { text: settingsPage.hostWindow.avukatosNotificationStatus }
+            Hint { text: "AvukatOS içinden bu cihazı bağla. Web sitesi bildirim izinlerini adres çubuğundaki site denetiminden yönetebilirsin." }
+            ControlButton {
+                ink: settingsPage.ink
+                text: "Test bildirimi gönder"
+                enabled: !desktopNotificationTest.running
+                onClicked: {
+                    settingsPage.api.test_desktop_notification()
+                    desktopNotificationTest.elapsed = 0
+                    desktopNotificationTest.start()
                 }
             }
         }

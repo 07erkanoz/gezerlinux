@@ -10,6 +10,7 @@ QString webChannelScript();
 void watchWebSurface(QQuickWindow *window);
 // Pencere oluşmadan önce: saydamlık (yuvarlak köşeli çerçevesiz pencere için alfa kanalı).
 void prepareWindows();
+void installTurkishTranslations();
 // Kalıcı profilin çerezlerinden verilen adres için "Cookie" başlığı (indirme yöneticisi için).
 QString cookieHeader(const QString &url);
 }

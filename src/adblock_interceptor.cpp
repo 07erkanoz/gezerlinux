@@ -5,6 +5,7 @@
 #include <QtCore/QFile>
 #include <QtCore/QLibraryInfo>
 #include <QtCore/QTimer>
+#include <QtCore/QTranslator>
 #include <QtCore/QDate>
 #include <QtCore/QDateTime>
 #include <QtCore/QHash>
@@ -290,6 +291,51 @@ void installGracefulQuit(QQuickWindow *window) {
         ::sigaction(sig, &sa, nullptr);
     }
 }
+}
+
+namespace {
+
+class TurkishTextEditingTranslator final : public QTranslator {
+public:
+    using QTranslator::QTranslator;
+
+    bool isEmpty() const override { return false; }
+
+    QString translate(const char *context, const char *sourceText, const char *, int) const override {
+        if (!context || !sourceText)
+            return {};
+        const QByteArray ctx(context);
+        const QByteArray source(sourceText);
+        if (ctx == "UndoAction" && source == "Undo") return QStringLiteral("Geri Al");
+        if (ctx == "RedoAction" && source == "Redo") return QStringLiteral("Yinele");
+        if (ctx == "CutAction" && source == "Cut") return QStringLiteral("Kes");
+        if (ctx == "CopyAction" && source == "Copy") return QStringLiteral("Kopyala");
+        if (ctx == "PasteAction" && source == "Paste") return QStringLiteral("Yapıştır");
+        if (ctx == "DeleteAction" && source == "Delete") return QStringLiteral("Sil");
+        if (ctx == "SelectAllAction" && source == "Select All") return QStringLiteral("Tümünü Seç");
+        return {};
+    }
+};
+
+} // namespace
+
+void installTurkishTranslations() {
+    auto *app = QCoreApplication::instance();
+    if (!app)
+        return;
+
+    const auto directory = QLibraryInfo::path(QLibraryInfo::TranslationsPath);
+    for (const auto &catalog : {QStringLiteral("qtbase_tr"), QStringLiteral("qtdeclarative_tr"),
+                                QStringLiteral("qtwebengine_tr")}) {
+        auto *translator = new QTranslator(app);
+        if (translator->load(catalog, directory))
+            app->installTranslator(translator);
+        else
+            delete translator;
+    }
+    // Keep the editing menu translated on systems without Qt's catalogs and
+    // when the installed catalog predates Quick Controls' Undo/Redo actions.
+    app->installTranslator(new TurkishTextEditingTranslator(app));
 }
 
 void prepareWindows() {
