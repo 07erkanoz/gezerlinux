@@ -80,6 +80,9 @@ ApplicationWindow {
     // Ana sayfa
     property url homeImage: ""
     readonly property url homeImageUrl: homeImage
+    // Görsel yokken arka plan: "" otomatik (sade temalarda düz), "horizon" manzara, "plain" düz
+    property string homeScene: ""
+    readonly property bool homeHorizon: homeImage.toString() === "" && (homeScene === "horizon" || (homeScene === "" && !plainTheme))
     property real homeDim: 0.28
     property bool homeClock: true
     property var hiddenShortcuts: []
@@ -140,6 +143,12 @@ ApplicationWindow {
     function chooseHomeImage() { homeImageDialog.open() }
     function setHomeImage(url) {
         homeImage = url || ""
+        queueSave()
+    }
+
+    function setHomeScene(id) {
+        homeImage = ""
+        homeScene = id
         queueSave()
     }
 
@@ -427,7 +436,7 @@ ApplicationWindow {
         if (!sleepTabs || testing) return
         const now = Date.now()
         const logins = Array.from(uyapFlows.values())
-        const candidates = tabs.filter(t => t.live && t !== primary && t !== secondary && !t.recentlyAudible &&
+        const candidates = tabs.filter(t => t.live && t !== primary && t !== secondary && t !== popoutPage && !t.recentlyAudible &&
             !t.authTab && !logins.some(flow => flow.source === t && flow.expires > now))
         const liveCount = tabs.filter(t => t.live).length
         let excess = liveCount - maxLiveTabs
@@ -451,7 +460,6 @@ ApplicationWindow {
     property var preloadQueue: []
     property bool focusPanelOpen: false
     property var fullScreenPage: null
-    property int restoreVisibility: Window.Windowed
     readonly property bool focusLayout: browserLayout === "focus"
     readonly property bool sidebarOpen: !fullScreenPage && (focusLayout ? focusPanelOpen : panelOpen)
     readonly property bool chromeOpen: !fullScreenPage && (!focusLayout || settingsOpen ||
@@ -471,33 +479,111 @@ ApplicationWindow {
         addressBar.focusAddress()
     }
 
-    function restoreWindowMode(mode) {
-        if (mode === Window.FullScreen) showFullScreen()
-        else if (mode === Window.Maximized) showMaximized()
-        else showNormal()
-    }
-
     function toggleBrowserFullScreen() {
         if (fullScreenPage) {
             fullScreenPage.exitPageFullScreen()
-        } else if (visibility === Window.FullScreen) {
-            restoreWindowMode(restoreVisibility)
         } else {
-            restoreVisibility = visibility
-            showFullScreen()
-            if (focusLayout) chromeLinger.restart()
+            const enter = visibility !== Window.FullScreen
+            browser.set_window_full_screen(window, enter)
+            if (enter && focusLayout) chromeLinger.restart()
         }
     }
 
-    property int contentRestoreVisibility: Window.Windowed
+    // Video tam ekranı: pencere zaten F11 ile tam ekransa çıkışta öyle kalır.
+    property bool contentWasFullScreen: false
     function setPageFullScreen(page, enabled) {
         if (enabled && !fullScreenPage) {
-            contentRestoreVisibility = visibility
+            contentWasFullScreen = visibility === Window.FullScreen
             fullScreenPage = page
-            showFullScreen()
+            browser.set_window_full_screen(window, true)
         } else if (!enabled && fullScreenPage === page) {
             fullScreenPage = null
-            restoreWindowMode(contentRestoreVisibility)
+            if (!contentWasFullScreen) browser.set_window_full_screen(window, false)
+        }
+    }
+
+    // ── Ayrı video penceresi ────────────────────────────────────────────
+    // QtWebEngine'de Chromium'un "Picture-in-Picture" penceresi yok. Oynatıcı sayfa içinde tam ekrana
+    // alınır, sekmenin görünümü de küçük pencereye taşınır.
+    property var popoutPage: null
+    property var expectedPopout: null
+    property real expectedRatio: 16 / 9
+    Timer {
+        id: popoutWait
+        interval: 1800
+        onTriggered: {
+            window.expectedPopout = null
+            window.showToast("Video bulunamadı. Videonun üstüne gelip “Ayrı pencerede oynat” düğmesine basmayı dene.")
+        }
+    }
+    Timer { id: popoutPin; interval: 250; onTriggered: browser.pin_popout_window() }
+
+    function togglePopout(page) {
+        if (popoutPage) { returnPopout(true); return }
+        if (!page || page.home || page.authTab || fullScreenPage) return
+        popoutWait.restart()
+        page.requestPopout()
+    }
+    function expectPopout(page, json) {
+        if (popoutPage || fullScreenPage || page.authTab) return
+        try { expectedRatio = Number(JSON.parse(json).ratio) || 16 / 9 } catch (e) { return }
+        expectedPopout = page
+        popoutWait.restart()
+    }
+    // true: istek ayrı pencere için kullanıldı, ana pencere tam ekran olmasın.
+    function handlePopoutFullScreen(page, enabled) {
+        if (enabled && expectedPopout === page && !popoutPage) {
+            popoutWait.stop()
+            expectedPopout = null
+            popoutPage = page
+            videoPopout.present(expectedRatio)
+            arrange()
+            popoutPin.restart()
+            return true
+        }
+        if (popoutPage !== page) return false
+        if (!enabled) returnPopout(false)
+        return true
+    }
+    function returnPopout(reveal) {
+        const page = popoutPage
+        if (!page) return
+        popoutPage = null
+        page.exitPageFullScreen()
+        arrange()
+        videoPopout.hide()
+        if (reveal) {
+            selectPage(page)
+            raise()
+            requestActivate()
+        }
+    }
+    component PopoutNotice: Column {
+        anchors.centerIn: parent
+        spacing: 12
+        Icon { anchors.horizontalCenter: parent.horizontalCenter; name: "video"; size: 34; color: ink.muted }
+        Label {
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: "Video ayrı pencerede oynuyor"
+            color: ink.text
+            font.pixelSize: 15
+        }
+        ControlButton {
+            anchors.horizontalCenter: parent.horizontalCenter
+            ink: window.appearancePalette
+            chosen: true
+            text: "Sekmeye geri al"
+            onClicked: window.returnPopout(true)
+        }
+    }
+    VideoPopout {
+        id: videoPopout
+        ink: ink
+        caption: window.popoutPage ? window.popoutPage.caption : ""
+        onReturnRequested: window.returnPopout(true)
+        onStopRequested: {
+            if (window.popoutPage) window.popoutPage.pauseMedia()
+            window.returnPopout(false)
         }
     }
     property bool initialized: false
@@ -1307,7 +1393,7 @@ ApplicationWindow {
 
     function arrange() {
         for (const entry of tabs) {
-            const target = entry === primary ? leftPane : entry === secondary ? rightPane : parking
+            const target = entry === popoutPage ? videoPopout.host : entry === primary ? leftPane : entry === secondary ? rightPane : parking
             if (target !== parking)
                 entry.wake()
             if (entry.parent !== target)
@@ -1322,6 +1408,8 @@ ApplicationWindow {
             return
         if (fullScreenPage === page)
             setPageFullScreen(page, false)
+        if (popoutPage === page)
+            returnPopout(false)
         const position = tabs.indexOf(page)
         if (position < 0)
             return
@@ -1637,6 +1725,7 @@ ApplicationWindow {
                 shortcuts: customShortcuts,
                 split: (pIdx >= 0 && sIdx >= 0 && pIdx !== sIdx) ? [pIdx, sIdx] : null,
                 homeImage: homeImage.toString(),
+                homeScene: homeScene,
                 homeDim: homeDim,
                 homeClock: homeClock,
                 bookmarksBar: bookmarksBar,
@@ -1680,6 +1769,7 @@ ApplicationWindow {
         workspaces = state.workspaces || []
         customShortcuts = state.shortcuts || []
         homeImage = state.homeImage || ""
+        homeScene = ["horizon", "plain"].includes(state.homeScene) ? state.homeScene : ""
         homeDim = typeof state.homeDim === "number" ? state.homeDim : 0.28
         homeClock = state.homeClock !== false
         bookmarksBar = state.bookmarksBar !== false
@@ -1759,6 +1849,7 @@ ApplicationWindow {
             closeTabsDialog.open()
             return
         }
+        returnPopout(false)
         storeTimer.stop()
         if (!testing) browser.history_flush()
         saveNow((closeDecision || exitTabs) === "discard")
@@ -1812,6 +1903,51 @@ ApplicationWindow {
         prof.httpUserAgent = stock.replace(/\s*QtWebEngine\/[\d.]+/, "")
     }
 
+    // Reklam engeli betikleri: gidilen her alan adı (çerçeveler dahil) için, istek başlarken profile
+    // eklenir. Görünüme (WebEngineView.userScripts) eklemek yetmez: başka siteye geçince Chromium
+    // yeni bir işlem açar ve betik oraya ulaşmaz. "@match" betiği yalnız kendi alan adında çalıştırır.
+    // Son 40 alan adı tutulur; en eskisi çıkarılır.
+    property var adblockProfiles: []
+    function prepareAdblock(prof, target) {
+        if (!prof) return
+        let store = adblockProfiles.find(item => item.profile === prof)
+        if (!store) {
+            store = { profile: prof, hosts: [] }
+            adblockProfiles = adblockProfiles.filter(item => item.profile).concat(store)
+        }
+        const host = /^https?:\/\/(?:[^@\/]*@)?([^:\/?#]+)/i.exec(target)?.[1].toLowerCase()
+        if (!host || host.startsWith("[")) return
+        const json = browser.adblock_page_scripts(target)
+        const index = store.hosts.findIndex(item => item.host === host)
+        const known = index >= 0 ? store.hosts.splice(index, 1)[0] : null
+        if (known && known.json === json) {
+            store.hosts.push(known)
+            return
+        }
+        // Site izinli yapıldı ya da listeler yenilendi: eski betikler gider.
+        if (known) known.scripts.forEach(script => prof.userScripts.remove(script))
+        if (!json) return
+        const source = JSON.parse(json)
+        const entry = { host, json, scripts: [] }
+        const add = (name, world, code) => {
+            if (!code) return
+            const script = WebEngine.script()
+            script.name = name
+            script.injectionPoint = WebEngineScript.DocumentCreation
+            script.worldId = world
+            script.runsOnSubFrames = true
+            script.sourceCode = "// ==UserScript==\n// @name " + name + "\n// @match *://" + host +
+                                "/*\n// @run-at document-start\n// ==/UserScript==\n" + code
+            prof.userScripts.insert(script)
+            entry.scripts.push(script)
+        }
+        add("gezer-adblock", WebEngineScript.MainWorld, source.main)
+        add("gezer-cosmetic", WebEngineScript.ApplicationWorld, source.style)
+        store.hosts.push(entry)
+        if (store.hosts.length > 40)
+            store.hosts.shift().scripts.forEach(script => prof.userScripts.remove(script))
+    }
+
     function initProfile(prof, siteIntegration) {
         if (!prof) return
         browser.attach_adblock(prof)
@@ -1824,6 +1960,14 @@ ApplicationWindow {
         scrollScript.runsOnSubFrames = true
         scrollScript.sourceCode = browser.smart_scroll_script()
         prof.userScripts.insert(scrollScript)
+
+        const popoutScript = WebEngine.script()
+        popoutScript.name = "gezer-popout"
+        popoutScript.injectionPoint = WebEngineScript.DocumentReady
+        popoutScript.worldId = WebEngineScript.ApplicationWorld
+        popoutScript.runsOnSubFrames = true
+        popoutScript.sourceCode = browser.popout_script()
+        prof.userScripts.insert(popoutScript)
 
         if (siteIntegration) {
             prof.isPushServiceEnabled = !testing
@@ -1884,6 +2028,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+Shift+S"; onActivated: window.openFlow() }
     Shortcut { sequence: "Ctrl+L"; onActivated: window.focusAddress() }
     Shortcut { sequence: "F11"; onActivated: window.toggleBrowserFullScreen() }
+    Shortcut { sequence: "Ctrl+Shift+E"; onActivated: window.togglePopout(window.active) }
     Shortcut { sequence: "Ctrl+F"; onActivated: window.openFindBar() }
     Shortcut { sequence: "Ctrl+P"; onActivated: window.saveActivePageAsPdf() }
     Shortcut { sequence: "Ctrl+Shift+A"; onActivated: { tabSearchInput.clear(); tabSearchPopup.open(); tabSearchInput.forceActiveFocus() } }
@@ -3461,6 +3606,7 @@ ApplicationWindow {
                         visible: !window.fullScreenPage || window.fullScreenPage === window.primary
                         SplitView.fillWidth: true
                         SplitView.minimumWidth: 280
+                        PopoutNotice { visible: !!window.popoutPage && window.popoutPage === window.primary }
                     }
                     Item {
                         id: rightPane
@@ -3468,6 +3614,7 @@ ApplicationWindow {
                         SplitView.fillWidth: window.fullScreenPage !== null && window.fullScreenPage === window.secondary
                         SplitView.preferredWidth: parent.width / 2
                         SplitView.minimumWidth: 280
+                        PopoutNotice { visible: !!window.popoutPage && window.popoutPage === window.secondary }
                     }
                 }
 
@@ -3677,6 +3824,12 @@ ApplicationWindow {
             RowLayout {
                 Icon { name: "video"; size: 18; color: ink.accent }
                 Label { text: "Bu sayfadaki medya"; color: ink.text; font.pixelSize: 14; font.weight: Font.DemiBold; Layout.fillWidth: true }
+            }
+            ControlButton {
+                ink: ink
+                iconName: "restore"
+                text: window.popoutPage ? "Sekmeye geri al" : "Ayrı pencerede oynat"
+                onClicked: { mediaPopup.close(); window.togglePopout(window.active) }
             }
             ColumnLayout {
                 visible: window.streamingSite || window.mediaList.some(m => m.kind === "stream")

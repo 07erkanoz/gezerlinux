@@ -10,6 +10,8 @@ use std::{
     },
 };
 
+use crate::filters::{self, Verdict};
+
 static ENGINE: OnceLock<AdblockEngine> = OnceLock::new();
 
 pub struct AdblockEngine {
@@ -147,6 +149,11 @@ impl AdblockEngine {
             .is_ok_and(|set| set.contains(&key))
     }
 
+    /// Bu sayfada sayfa içi gizleme ve betikler çalışsın mı?
+    pub fn is_active_on(&self, host: &str) -> bool {
+        self.is_enabled() && !self.is_site_allowed(host)
+    }
+
     pub fn set_site_allowed(&self, host: &str, allowed: bool) {
         let key = registrable_root(host).to_ascii_lowercase();
         if key.is_empty() {
@@ -182,7 +189,23 @@ impl AdblockEngine {
     }
 
     pub fn rule_count(&self) -> usize {
-        self.hashes.read().map(|h| h.len()).unwrap_or(0)
+        self.hashes.read().map(|h| h.len()).unwrap_or(0) + filters::rule_count()
+    }
+
+    /// Önce kural motoru (istisnaları da bilir), kararsızsa alan adı listesi.
+    fn should_block(&self, r: &RequestInfo) -> bool {
+        let page_host = host_of(r.page);
+        if !self.is_active_on(page_host) {
+            return false;
+        }
+        match filters::check(r.url, r.page, r.kind, r.method) {
+            Verdict::Allow => false,
+            Verdict::Block => {
+                self.blocked_count.fetch_add(1, Ordering::Relaxed);
+                true
+            }
+            Verdict::None => self.should_block_host(host_of(r.url), page_host),
+        }
     }
 
     fn should_block_host(&self, req_host: &str, fp_host: &str) -> bool {
@@ -224,27 +247,54 @@ impl AdblockEngine {
     }
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn gezer_adblock_should_block(
-    req_ptr: *const u8,
-    req_len: usize,
-    fp_ptr: *const u8,
-    fp_len: usize,
-) -> bool {
-    if req_ptr.is_null() || req_len == 0 {
-        return false;
+struct RequestInfo<'a> {
+    url: &'a str,
+    page: &'a str,
+    kind: &'a str,
+    method: &'a str,
+}
+
+/// Chromium'un zaten çözüp ASCII'ye çevirdiği adresten alan adını alır (yeniden ayrıştırmadan).
+fn host_of(url: &str) -> &str {
+    let Some((_, rest)) = url.split_once("://") else {
+        return "";
+    };
+    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    if host.starts_with('[') {
+        return host.find(']').map_or("", |end| &host[..=end]);
     }
-    let req_bytes = unsafe { std::slice::from_raw_parts(req_ptr, req_len) };
-    let Ok(req_host) = std::str::from_utf8(req_bytes) else {
-        return false;
+    host.split_once(':').map_or(host, |(h, _)| h)
+}
+
+/// # Safety
+/// Her işaretçi, yanındaki uzunluk kadar okunabilir bayt göstermeli (uzunluk 0 ise yok sayılır).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gezer_adblock_should_block(
+    url_ptr: *const u8,
+    url_len: usize,
+    page_ptr: *const u8,
+    page_len: usize,
+    kind_ptr: *const u8,
+    kind_len: usize,
+    method_ptr: *const u8,
+    method_len: usize,
+) -> bool {
+    unsafe fn text<'a>(ptr: *const u8, len: usize) -> &'a str {
+        if ptr.is_null() || len == 0 {
+            return "";
+        }
+        std::str::from_utf8(unsafe { std::slice::from_raw_parts(ptr, len) }).unwrap_or("")
+    }
+    let request = unsafe {
+        RequestInfo {
+            url: text(url_ptr, url_len),
+            page: text(page_ptr, page_len),
+            kind: text(kind_ptr, kind_len),
+            method: text(method_ptr, method_len),
+        }
     };
-    let fp_host = if !fp_ptr.is_null() && fp_len > 0 {
-        let fp_bytes = unsafe { std::slice::from_raw_parts(fp_ptr, fp_len) };
-        std::str::from_utf8(fp_bytes).unwrap_or("")
-    } else {
-        ""
-    };
-    AdblockEngine::global().should_block_host(req_host, fp_host)
+    !request.url.is_empty() && AdblockEngine::global().should_block(&request)
 }
 
 #[cfg(test)]
@@ -271,5 +321,13 @@ mod tests {
             "cdn.avukatos.com.tr",
             "avukatos.com.tr"
         ));
+    }
+
+    #[test]
+    fn host_from_url() {
+        assert_eq!(host_of("https://a.example:8443/x?y=//z"), "a.example");
+        assert_eq!(host_of("https://u:p@a.example"), "a.example");
+        assert_eq!(host_of("http://[::1]:80/"), "[::1]");
+        assert_eq!(host_of("about:blank"), "");
     }
 }

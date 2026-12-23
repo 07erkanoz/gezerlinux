@@ -4,6 +4,7 @@ mod avukatos_notifications;
 mod browser;
 mod downloads;
 mod favicon;
+mod filters;
 mod flow;
 mod importer;
 mod ipc;
@@ -38,6 +39,16 @@ fn configure_chromium() {
     unsafe { env::set_var("QTWEBENGINE_CHROMIUM_FLAGS", flags.join(" ")) };
 }
 
+/// Ayrı video penceresi web görünümünü bir pencereden öbürüne taşır. QtWebEngine'in GL bağlamı ilk çizen
+/// iş parçacığına bağlı kaldığından, pencere başına ayrı çizim iş parçacığı kullanılırsa uygulama
+/// "Cannot make QOpenGLContext current in a different thread" ile çöker. Tek iş parçacığında çizilir.
+fn configure_render_loop() {
+    if env::var_os("QSG_RENDER_LOOP").is_none() {
+        // SAFETY: tek iş parçacıklıyken, Qt başlamadan önce çağrılır.
+        unsafe { env::set_var("QSG_RENDER_LOOP", "basic") };
+    }
+}
+
 fn main() -> ExitCode {
     let smoke = env::args().any(|a| a == "--smoke-test");
     if !smoke {
@@ -48,8 +59,10 @@ fn main() -> ExitCode {
         ipc::start_listener();
         // 88 bin alan adlı reklam engelleyici listesini arka planda ısıt
         let _ = adblock::AdblockEngine::global();
+        filters::start();
     }
     configure_chromium();
+    configure_render_loop();
 
     browser::initialize();
     let mut app = QGuiApplication::new();

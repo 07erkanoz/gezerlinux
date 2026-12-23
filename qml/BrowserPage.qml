@@ -97,6 +97,21 @@ Item {
             web.item.triggerWebAction(WebEngineView.ExitFullScreen)
     }
 
+    // Sayfadaki videoyu ayrı pencerede açmayı dener (popout.js tuşu yakalar).
+    function requestPopout() {
+        if (!web.item || home || authTab) return
+        web.item.forceActiveFocus()
+        Qt.callLater(() => page.hostWindow.api.send_popout_key(page.hostWindow))
+    }
+    function pauseMedia() {
+        if (!web.item) return
+        const visit = frame => {
+            frame.runJavaScript("document.querySelectorAll('video,audio').forEach(m => m.pause())", WebEngineScript.ApplicationWorld)
+            frame.children.forEach(visit)
+        }
+        visit(web.item.mainFrame)
+    }
+
     function toggleDevTools() {
         if (!home) devToolsOpen = !devToolsOpen
     }
@@ -165,7 +180,7 @@ Item {
     SplitView {
         anchors.fill: parent
         orientation: Qt.Vertical
-        visible: !page.home && page.hostWindow.webSurfaceExposed
+        visible: !page.home && (page.hostWindow.webSurfaceExposed || page.hostWindow.popoutPage === page)
 
         handle: Rectangle {
             implicitHeight: 5
@@ -199,6 +214,12 @@ Item {
                 webChannel: credentialChannel.item
 
                 property bool recoveringRenderer: false
+
+                function hideGenericAds(seen) {
+                    const selectors = page.hostWindow.api.adblock_generic_selectors(url.toString(), seen)
+                    if (selectors !== "[]")
+                        runJavaScript("window.__gezerCosmetic?.hide(" + selectors + ")", WebEngineScript.ApplicationWorld)
+                }
 
                 Loader {
                     id: credentialChannel
@@ -240,6 +261,16 @@ Item {
                 }
                 onJavaScriptConsoleMessage: function(level, message, lineNumber, sourceID) {
                     if (!message) return
+                    if (message.startsWith("__GEZER_COSMETIC__:")) {
+                        if (/^userscript:gezer-cosmetic$/.test(sourceID))
+                            hideGenericAds(message.slice(message.indexOf(":") + 1))
+                        return
+                    }
+                    if (message.startsWith("__GEZER_POPOUT__:")) {
+                        if (/^userscript:gezer-popout$/.test(sourceID))
+                            page.hostWindow.expectPopout(page, message.slice(message.indexOf(":") + 1))
+                        return
+                    }
                     if (message.startsWith("__GEZER_AVUKATOS__:") ||
                         message.startsWith("__GEZER_UYAP__:")) {
                         if (page.incognito || page.authTab || !/^userscript:gezer-avukatos-bridge$/.test(sourceID))
@@ -266,7 +297,10 @@ Item {
                                     "view-source", "devtools", "chrome-extension", "javascript", "filesystem", "ws", "wss"].includes(scheme)) {
                         request.reject()
                         page.hostWindow.requestExternalOpen(page, target)
+                        return
                     }
+                    if (scheme === "http" || scheme === "https")
+                        page.hostWindow.prepareAdblock(page.webProfile, target)
                 }
                 onWindowCloseRequested: Qt.callLater(function() { page.hostWindow.closeTab(page) })
                 onRenderProcessTerminated: function(terminationStatus, exitCode) {
@@ -321,8 +355,9 @@ Item {
                 }
                 onFullScreenRequested: function(request) {
                     request.accept()
-                    if (!page.hostWindow.testing)
-                        page.hostWindow.setPageFullScreen(page, request.toggleOn)
+                    if (page.hostWindow.testing || page.hostWindow.handlePopoutFullScreen(page, request.toggleOn))
+                        return
+                    page.hostWindow.setPageFullScreen(page, request.toggleOn)
                 }
             }
         }
@@ -465,7 +500,7 @@ Item {
         }
         GMenuItem {
             visible: pageContextMenu.editable
-            iconName: "note"; text: "Biçimsiz yapıştır"; shortcut: "Ctrl+Shift+V"
+            iconName: "note"; text: "Biçimsiz yapıştır"; shortcut: "Ctrl+Shift+E"
             enabled: pageContextMenu.editFlags & ContextMenuRequest.CanPaste
             onTriggered: page.webAction(WebEngineView.PasteAndMatchStyle)
         }
@@ -579,6 +614,11 @@ Item {
             visible: pageContextMenu.isImage && /^https?:/.test(pageContextMenu.mediaUrl)
             iconName: "search"; text: "Resmi Google Lens ile ara"
             onTriggered: page.hostWindow.addTab("https://lens.google.com/uploadbyurl?url=" + page.encode(pageContextMenu.mediaUrl), true, false, page.incognito)
+        }
+        GMenuItem {
+            visible: pageContextMenu.mediaKind === "video"
+            iconName: "restore"; text: "Ayrı pencerede oynat"; shortcut: "Ctrl+Shift+E"
+            onTriggered: page.hostWindow.togglePopout(page)
         }
         GMenuItem {
             visible: pageContextMenu.mediaDownloadable

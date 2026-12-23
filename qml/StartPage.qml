@@ -10,11 +10,13 @@ Item {
 
     readonly property bool privateMode: browserPage.incognito
     readonly property bool hasImage: !privateMode && hostWindow.homeImageUrl.toString() !== "" && backdrop.status === Image.Ready
+    readonly property bool hasScene: !privateMode && !hasImage && hostWindow.homeHorizon
+    readonly property bool onPicture: hasImage || hasScene
     // Görsel üzerinde yazılar her temada okunur kalsın diye açık renk kullanılır.
-    readonly property color fg: hasImage ? "#ffffff" : ink.text
-    readonly property color fgMuted: hasImage ? "#e6ffffff" : ink.muted
-    readonly property color tileBg: hasImage ? "#38000000" : ink.glass
-    readonly property color tileHover: hasImage ? "#58000000" : ink.tabHover
+    readonly property color fg: onPicture ? "#ffffff" : ink.text
+    readonly property color fgMuted: onPicture ? "#e6ffffff" : ink.muted
+    readonly property color tileBg: onPicture ? "#42000000" : ink.glass
+    readonly property color tileHover: onPicture ? "#66000000" : ink.tabHover
 
     readonly property var sections: hostWindow.homeSections
     readonly property var recentTabs: privateMode || !sections.tabs ? [] : hostWindow.visibleTabs
@@ -37,7 +39,7 @@ Item {
     property date now: new Date()
     Timer {
         interval: 15000
-        running: start.visible && start.hostWindow.homeClock && !start.privateMode
+        running: start.visible && (start.hostWindow.homeClock || start.hasScene) && !start.privateMode
         repeat: true
         triggeredOnStart: true
         onTriggered: start.now = new Date()
@@ -46,6 +48,12 @@ Item {
     readonly property string greeting: {
         const h = now.getHours()
         return h < 5 ? "İyi geceler" : h < 12 ? "Günaydın" : h < 18 ? "İyi günler" : h < 22 ? "İyi akşamlar" : "İyi geceler"
+    }
+
+    Loader {
+        anchors.fill: parent
+        active: start.hasScene
+        sourceComponent: HorizonScene { now: start.now; dark: start.hostWindow.dark }
     }
 
     // Ana sayfa arka planı: ekran boyutunda bir kez çözülür, sekmeler arasında paylaşılır.
@@ -93,7 +101,7 @@ Item {
         background: Rectangle {
             radius: 13
             color: entry.down ? start.ink.pressed : entry.hovered ? start.tileHover : start.tileBg
-            border.color: entry.visualFocus ? start.ink.accent : (start.hasImage ? "#26ffffff" : start.ink.hairline)
+            border.color: entry.visualFocus ? start.ink.accent : (start.onPicture ? "#26ffffff" : start.ink.hairline)
         }
 
         contentItem: RowLayout {
@@ -102,7 +110,7 @@ Item {
                 Layout.preferredWidth: 34
                 Layout.preferredHeight: 34
                 radius: 9
-                color: start.hasImage ? "#30ffffff" : start.ink.accentSoft
+                color: start.onPicture ? "#30ffffff" : start.ink.accentSoft
                 SiteIcon {
                     anchors.centerIn: parent
                     visible: entry.address !== ""
@@ -116,7 +124,7 @@ Item {
                     visible: entry.address === ""
                     name: entry.symbol
                     size: 19
-                    color: start.hasImage ? "#ffffff" : start.ink.accent
+                    color: start.onPicture ? "#ffffff" : start.ink.accent
                 }
             }
             ColumnLayout {
@@ -131,7 +139,7 @@ Item {
                 Layout.preferredWidth: 24
                 Layout.preferredHeight: 24
                 radius: 12
-                color: removeMouse.containsMouse ? (start.hasImage ? "#40ffffff" : start.ink.pressed) : "transparent"
+                color: removeMouse.containsMouse ? (start.onPicture ? "#40ffffff" : start.ink.pressed) : "transparent"
                 Icon { anchors.centerIn: parent; name: "close"; size: 12; color: start.fgMuted }
                 MouseArea {
                     id: removeMouse
@@ -177,8 +185,8 @@ Item {
                 Layout.preferredWidth: 56
                 Layout.preferredHeight: 56
                 radius: 17
-                color: start.hasImage ? "#e6ffffff" : start.ink.card
-                border.color: start.hasImage ? "transparent" : start.ink.hairline
+                color: start.onPicture ? "#e6ffffff" : start.ink.card
+                border.color: start.onPicture ? "transparent" : start.ink.hairline
                 scale: tile.hovered ? 1.06 : 1.0
                 Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
                 SiteIcon {
@@ -255,24 +263,39 @@ Item {
 
             Item { Layout.preferredHeight: Math.max(30, Math.min(120, start.height * 0.12)) }
 
-            // Saat ve selamlama
-            ColumnLayout {
+            // Saat solda, selamlama ve tarih yanında: arama kutusuyla aynı sol kenarda
+            RowLayout {
                 visible: start.hostWindow.homeClock && !start.privateMode
-                Layout.alignment: Qt.AlignHCenter
-                spacing: 0
+                Layout.fillWidth: true
+                spacing: 20
                 Label {
-                    Layout.alignment: Qt.AlignHCenter
+                    id: clock
                     text: Qt.formatTime(start.now, "HH:mm")
                     color: start.fg
-                    font.pixelSize: content.width < 400 ? 54 : 76
+                    font.pixelSize: content.width < 400 ? 56 : 92
                     font.weight: Font.Light
-                    font.letterSpacing: -1
+                    font.letterSpacing: -3
+                    font.features: ({ "tnum": 1 })
                 }
-                Label {
-                    Layout.alignment: Qt.AlignHCenter
-                    text: start.greeting + " · " + start.now.toLocaleDateString(Qt.locale("tr_TR"), "d MMMM dddd")
-                    color: start.fgMuted
-                    font.pixelSize: 15
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignVCenter
+                    spacing: 2
+                    Label {
+                        Layout.fillWidth: true
+                        text: start.greeting
+                        color: start.fg
+                        elide: Text.ElideRight
+                        font.pixelSize: content.width < 400 ? 17 : 22
+                        font.weight: Font.DemiBold
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: start.now.toLocaleDateString(Qt.locale("tr_TR"), "d MMMM dddd")
+                        color: start.fgMuted
+                        elide: Text.ElideRight
+                        font.pixelSize: 15
+                    }
                 }
             }
 
@@ -310,11 +333,9 @@ Item {
             // Arama kutusu
             Rectangle {
                 Layout.fillWidth: true
-                Layout.maximumWidth: 680
-                Layout.alignment: Qt.AlignHCenter
-                Layout.preferredHeight: 56
-                Layout.topMargin: 10
-                radius: 28
+                Layout.preferredHeight: 60
+                Layout.topMargin: 6
+                radius: 20
                 color: start.ink.card
                 border.width: search.activeFocus ? 2 : 1
                 border.color: search.activeFocus ? start.ink.accent : start.ink.border
@@ -345,9 +366,9 @@ Item {
                         ink: start.ink
                         iconName: "forward"
                         hint: "Git"
-                        radius: 20
-                        implicitWidth: 40
-                        implicitHeight: 40
+                        radius: 13
+                        implicitWidth: 44
+                        implicitHeight: 44
                         enabled: search.text.trim() !== ""
                         chosen: enabled
                         onClicked: start.hostWindow.go(start.browserPage, search.text)
@@ -359,10 +380,12 @@ Item {
             Flow {
                 visible: !start.privateMode
                 Layout.fillWidth: true
-                Layout.topMargin: 12
+                Layout.topMargin: 4
                 spacing: 6
-                // Kutucukları ortala
-                leftPadding: Math.max(0, (width - Math.floor((width + spacing) / 110) * 110) / 2)
+                topPadding: 10
+                bottomPadding: 8
+                // Kutucuk simgesinin iki yanındaki boşluk kadar sola: simgeler saat ve aramayla hizalanır
+                leftPadding: -20
 
                 Repeater {
                     model: start.privateMode ? [] : start.hostWindow.shortcuts
@@ -387,7 +410,7 @@ Item {
                             Layout.preferredHeight: 56
                             radius: 17
                             color: start.tileBg
-                            border.color: start.hasImage ? "#40ffffff" : start.ink.border
+                            border.color: start.onPicture ? "#40ffffff" : start.ink.border
                             Icon { anchors.centerIn: parent; name: "plus"; size: 24; color: start.fg }
                         }
                         Label { Layout.alignment: Qt.AlignHCenter; text: "Ekle"; color: start.fgMuted; font.pixelSize: 12 }
@@ -478,6 +501,7 @@ Item {
                     iconSize: 14
                     textSize: 12
                     iconColor: start.fg
+                    Layout.topMargin: 10
                     onClicked: start.hostWindow.openBookmarks()
                 }
             }
@@ -526,21 +550,71 @@ Item {
         }
     }
 
+    // Kendi görselini sürükleyip bırakınca arka plan olur
+    DropArea {
+        id: imageDrop
+        anchors.fill: parent
+        enabled: !start.privateMode
+        function imageFrom(drag) {
+            const url = drag.hasUrls ? drag.urls.find(u => /^file:.*\.(png|jpe?g|webp|avif|bmp|gif)$/i.test(u.toString())) : undefined
+            return url === undefined ? "" : url.toString()
+        }
+        onEntered: drag => { if (!imageFrom(drag)) drag.accepted = false }
+        onDropped: drop => {
+            const url = imageFrom(drop)
+            if (!url) return
+            start.hostWindow.setHomeImage(url)
+            drop.acceptProposedAction()
+        }
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: 16
+            visible: imageDrop.containsDrag
+            radius: 22
+            color: "#99000000"
+            border.width: 2
+            border.color: "#ffffff"
+            Label {
+                anchors.centerIn: parent
+                text: "Bırak, arka planın olsun"
+                color: "#ffffff"
+                font.pixelSize: 20
+                font.weight: Font.DemiBold
+            }
+        }
+    }
+
     // Ana sayfayı kişiselleştir
     ControlButton {
+        id: personalize
         visible: !start.privateMode
         anchors { right: parent.right; bottom: parent.bottom; margins: 18 }
         ink: start.ink
         iconName: "image"
         iconColor: start.fg
-        text: "Kişiselleştir"
+        text: "Arka plan"
         textSize: 12
-        hint: "Arka plan görseli, saat ve kısayollar"
+        hint: "Kendi görselini koy ya da hazır manzarayı seç"
         background: Rectangle {
             radius: 16
-            color: parent.hovered ? start.tileHover : start.tileBg
-            border.color: start.hasImage ? "#30ffffff" : start.ink.hairline
+            color: personalize.hovered ? start.tileHover : start.tileBg
+            border.color: start.onPicture ? "#30ffffff" : start.ink.hairline
         }
-        onClicked: start.hostWindow.openSettings("home")
+        onClicked: backgroundMenu.popup(personalize, 0, -backgroundMenu.height - 6)
+    }
+    GMenu {
+        id: backgroundMenu
+        GMenuItem { iconName: "image"; text: "Kendi görselin…"; onTriggered: start.hostWindow.chooseHomeImage() }
+        GMenuItem {
+            iconName: "monitor"
+            text: "Masaüstü duvar kâğıdı"
+            enabled: start.hostWindow.wallpaperUrl.toString() !== ""
+            onTriggered: start.hostWindow.setHomeImage(start.hostWindow.wallpaperUrl)
+        }
+        GMenuSeparator {}
+        GMenuItem { iconName: start.hasScene ? "check" : "globe"; text: "Ufuk manzarası"; onTriggered: start.hostWindow.setHomeScene("horizon") }
+        GMenuItem { iconName: !start.onPicture ? "check" : "image-off"; text: "Düz"; onTriggered: start.hostWindow.setHomeScene("plain") }
+        GMenuSeparator {}
+        GMenuItem { iconName: "settings"; text: "Ana sayfa ayarları"; onTriggered: start.hostWindow.openSettings("home") }
     }
 }

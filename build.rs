@@ -13,6 +13,8 @@ fn main() {
             "qml/BrowserPage.qml",
             "qml/SettingsPage.qml",
             "qml/StartPage.qml",
+            "qml/HorizonScene.qml",
+            "qml/VideoPopout.qml",
             "qml/SiteIcon.qml",
             "qml/DownloadsPanel.qml",
             "qml/FlowPanel.qml",

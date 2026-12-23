@@ -50,6 +50,14 @@ mod ffi {
         unsafe fn watchWebSurface(window: *mut QQuickWindow);
 
         #[namespace = "GezerBridge"]
+        #[rust_name = "set_window_full_screen_cpp"]
+        unsafe fn setWindowFullScreen(window: *mut QQuickWindow, enabled: bool);
+
+        #[namespace = "GezerBridge"]
+        #[rust_name = "send_popout_key_cpp"]
+        unsafe fn sendPopoutKey(window: *mut QQuickWindow);
+
+        #[namespace = "GezerBridge"]
         #[rust_name = "attach_adblock_cpp"]
         unsafe fn attachAdblock(profile: *mut QQuickWebEngineProfile);
         #[namespace = "GezerBridge"]
@@ -103,6 +111,14 @@ mod ffi {
         #[qinvokable]
         unsafe fn watch_web_surface(self: &Browser, window: *mut QQuickWindow);
         #[qinvokable]
+        unsafe fn set_window_full_screen(self: &Browser, window: *mut QQuickWindow, enabled: bool);
+        #[qinvokable]
+        unsafe fn send_popout_key(self: &Browser, window: *mut QQuickWindow);
+        #[qinvokable]
+        fn popout_script(self: &Browser) -> QString;
+        #[qinvokable]
+        fn pin_popout_window(self: &Browser);
+        #[qinvokable]
         fn adblock_is_site_allowed(self: &Browser, url: &QString) -> bool;
         #[qinvokable]
         fn adblock_set_site_allowed(self: Pin<&mut Browser>, url: &QString, allowed: bool);
@@ -110,6 +126,12 @@ mod ffi {
         fn adblock_blocked_count(self: &Browser) -> i64;
         #[qinvokable]
         fn adblock_rule_count(self: &Browser) -> i64;
+        /// Sayfaya eklenecek betikler: {host, main, style} ya da engel kapalıysa boş metin.
+        #[qinvokable]
+        fn adblock_page_scripts(self: &Browser, url: &QString) -> QString;
+        /// Sayfada görülen sınıf/kimliklere karşılık gelen gizleme seçicileri (JSON dizi).
+        #[qinvokable]
+        fn adblock_generic_selectors(self: &Browser, url: &QString, seen: &QString) -> QString;
 
         // Site izinleri & Masaüstü bildirimleri
         #[qinvokable]
@@ -414,6 +436,9 @@ struct Session {
     shortcuts: Vec<Shortcut>,
     #[serde(rename = "homeImage")]
     home_image: String,
+    /// Görsel yokken arka plan: "" otomatik, "horizon" manzara, "plain" düz
+    #[serde(rename = "homeScene")]
+    home_scene: String,
     #[serde(rename = "homeDim")]
     home_dim: Option<f64>,
     #[serde(rename = "homeClock")]
@@ -590,6 +615,52 @@ fn ada_layout_json() -> String {
         "gap": gap,
     })
     .to_string()
+}
+
+/// Wayland'da bir uygulama penceresini kendisi üstte tutamaz. Plasma'da KWin'den, yalnız bu sürecin
+/// video penceresini üstte tutup sağ alta koyması istenir; başka masaüstünde sessizce geçilir.
+fn pin_popout_window() {
+    let Some(dir) = env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) else {
+        return;
+    };
+    let pid = std::process::id();
+    let name = format!("gezer-video-{pid}");
+    let path = dir.join(format!("{name}.js"));
+    let script = format!(
+        r#"for (const w of workspace.windowList()) {{
+    if (w.pid !== {pid} || !w.caption.startsWith("Gezer video")) continue;
+    w.keepAbove = true;
+    const a = workspace.clientArea(KWin.PlacementArea, w), g = w.frameGeometry;
+    w.frameGeometry = {{ x: a.x + a.width - g.width - 24, y: a.y + a.height - g.height - 24, width: g.width, height: g.height }};
+}}
+"#
+    );
+    if fs::write(&path, script).is_err() {
+        return;
+    }
+    let call = |object: &str, method: &str, args: &[String]| {
+        Command::new("dbus-send")
+            .args(["--session", "--print-reply=literal", "--reply-timeout=2000", "--dest=org.kde.KWin", object, method])
+            .args(args)
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let plugin = format!("string:{name}");
+    let loaded = call(
+        "/Scripting",
+        "org.kde.kwin.Scripting.loadScript",
+        &[format!("string:{}", path.display()), plugin.clone()],
+    );
+    if let Some(id) = loaded
+        .as_deref()
+        .and_then(|reply| reply.split_whitespace().last()?.parse::<u32>().ok())
+    {
+        call(&format!("/Scripting/Script{id}"), "org.kde.kwin.Script.run", &[]);
+        call("/Scripting", "org.kde.kwin.Scripting.unloadScript", &[plugin]);
+    }
+    let _ = fs::remove_file(path);
 }
 
 fn command_output(program: &str, args: &[&str]) -> Option<String> {
@@ -929,6 +1000,22 @@ impl ffi::Browser {
         unsafe { ffi::watch_web_surface_cpp(window) };
     }
 
+    unsafe fn set_window_full_screen(&self, window: *mut ffi::QQuickWindow, enabled: bool) {
+        unsafe { ffi::set_window_full_screen_cpp(window, enabled) };
+    }
+
+    unsafe fn send_popout_key(&self, window: *mut ffi::QQuickWindow) {
+        unsafe { ffi::send_popout_key_cpp(window) };
+    }
+
+    fn popout_script(&self) -> QString {
+        QString::from(include_str!("scripts/popout.js"))
+    }
+
+    fn pin_popout_window(&self) {
+        std::thread::spawn(pin_popout_window);
+    }
+
     fn adblock_is_site_allowed(&self, url: &QString) -> bool {
         let h = host_of(&url.to_string());
         if h.is_empty() {
@@ -950,6 +1037,33 @@ impl ffi::Browser {
 
     fn adblock_rule_count(&self) -> i64 {
         AdblockEngine::global().rule_count() as i64
+    }
+
+    fn adblock_page_scripts(&self, url: &QString) -> QString {
+        let url = url.to_string();
+        if !AdblockEngine::global().is_active_on(&host_of(&url)) {
+            return QString::default();
+        }
+        crate::filters::page_scripts(&url)
+            .and_then(|s| serde_json::to_string(&s).ok())
+            .map(|s| QString::from(s.as_str()))
+            .unwrap_or_default()
+    }
+
+    fn adblock_generic_selectors(&self, url: &QString, seen: &QString) -> QString {
+        #[derive(serde::Deserialize)]
+        struct Seen {
+            classes: Vec<String>,
+            ids: Vec<String>,
+        }
+        let url = url.to_string();
+        let selectors = match serde_json::from_str::<Seen>(&seen.to_string()) {
+            Ok(s) if AdblockEngine::global().is_active_on(&host_of(&url)) => {
+                crate::filters::generic_selectors(&url, &s.classes, &s.ids)
+            }
+            _ => Vec::new(),
+        };
+        QString::from(serde_json::to_string(&selectors).unwrap_or_else(|_| "[]".into()).as_str())
     }
 
     fn permission_origin(&self, url: &QString) -> QString {

@@ -458,9 +458,14 @@ ScrollView {
                         color: Qt.rgba(0, 0, 0, settingsPage.hostWindow.homeDim)
                         radius: 10
                     }
+                    HorizonScene {
+                        anchors.fill: parent
+                        visible: settingsPage.hostWindow.homeHorizon
+                        dark: settingsPage.hostWindow.dark
+                    }
                     Icon {
                         anchors.centerIn: parent
-                        visible: settingsPage.hostWindow.homeImageUrl.toString() === ""
+                        visible: settingsPage.hostWindow.homeImageUrl.toString() === "" && !settingsPage.hostWindow.homeHorizon
                         name: "image"
                         size: 24
                         color: settingsPage.ink.muted
@@ -492,6 +497,22 @@ ScrollView {
                             iconName: "monitor"
                             text: "Masaüstü duvar kâğıdı"
                             onClicked: settingsPage.hostWindow.setHomeImage(settingsPage.hostWindow.wallpaperUrl)
+                        }
+                    }
+                    RowLayout {
+                        visible: settingsPage.hostWindow.homeImage.toString() === ""
+                        spacing: 6
+                        ControlButton {
+                            ink: settingsPage.ink
+                            text: "Ufuk manzarası"
+                            chosen: settingsPage.hostWindow.homeHorizon
+                            onClicked: settingsPage.hostWindow.setHomeScene("horizon")
+                        }
+                        ControlButton {
+                            ink: settingsPage.ink
+                            text: "Düz"
+                            chosen: !settingsPage.hostWindow.homeHorizon
+                            onClicked: settingsPage.hostWindow.setHomeScene("plain")
                         }
                     }
                 }

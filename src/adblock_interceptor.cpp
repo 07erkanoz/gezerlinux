@@ -12,6 +12,8 @@
 #include <QtCore/QVariant>
 #include <QtNetwork/QNetworkCookie>
 #include <QtWebEngineCore/QWebEngineCookieStore>
+#include <QtGui/QKeyEvent>
+#include <QtQuick/QQuickItem>
 #include <QtQuick/QQuickWindow>
 #include <QtWebEngineCore/QWebEngineUrlRequestInfo>
 #include <QtWebEngineCore/QWebEngineUrlRequestInterceptor>
@@ -25,10 +27,14 @@
 #include <unistd.h>
 
 extern "C" bool gezer_adblock_should_block(
-    const unsigned char *req_ptr,
-    size_t req_len,
-    const unsigned char *fp_ptr,
-    size_t fp_len);
+    const unsigned char *url_ptr,
+    size_t url_len,
+    const unsigned char *page_ptr,
+    size_t page_len,
+    const unsigned char *kind_ptr,
+    size_t kind_len,
+    const unsigned char *method_ptr,
+    size_t method_len);
 
 extern "C" void gezer_media_seen(
     const unsigned char *page_ptr,
@@ -51,24 +57,52 @@ public:
         }
         const QUrl request = info.requestUrl();
         const QString scheme = request.scheme();
-        if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https")) {
+        const bool socket = scheme == QStringLiteral("ws") || scheme == QStringLiteral("wss");
+        if (!socket && scheme != QStringLiteral("http") && scheme != QStringLiteral("https")) {
             return;
         }
-        reportMedia(info, request);
-        // Chromium and QUrl have already parsed the URL. Only the host is
-        // needed for the domain rules; EncodeUnicode keeps IDNs in ASCII.
-        const QByteArray req = request.host(QUrl::EncodeUnicode).toLatin1();
-        const QByteArray fp = info.firstPartyUrl().host(QUrl::EncodeUnicode).toLatin1();
+        if (!socket)
+            reportMedia(info, request);
+        // toEncoded alan adını da ASCII (punycode) verir; kurallar bu biçimi bekler.
+        const QByteArray url = request.toEncoded();
+        const QByteArray page = info.firstPartyUrl().toEncoded();
+        const QByteArrayView kind = ruleType(info.resourceType());
+        const QByteArray method = info.requestMethod();
+        const auto bytes = [](const char *p) { return reinterpret_cast<const unsigned char *>(p); };
         if (gezer_adblock_should_block(
-                reinterpret_cast<const unsigned char *>(req.constData()),
-                static_cast<size_t>(req.size()),
-                reinterpret_cast<const unsigned char *>(fp.constData()),
-                static_cast<size_t>(fp.size()))) {
+                bytes(url.constData()), static_cast<size_t>(url.size()),
+                bytes(page.constData()), static_cast<size_t>(page.size()),
+                bytes(kind.data()), static_cast<size_t>(kind.size()),
+                bytes(method.constData()), static_cast<size_t>(method.size()))) {
             info.block(true);
         }
     }
 
 private:
+    // Filtre listelerindeki tür adları ($script, $image, ...).
+    static QByteArrayView ruleType(QWebEngineUrlRequestInfo::ResourceType type) {
+        using Info = QWebEngineUrlRequestInfo;
+        switch (type) {
+        case Info::ResourceTypeSubFrame: return "subdocument";
+        case Info::ResourceTypeStylesheet: return "stylesheet";
+        case Info::ResourceTypeScript:
+        case Info::ResourceTypeWorker:
+        case Info::ResourceTypeSharedWorker:
+        case Info::ResourceTypeServiceWorker: return "script";
+        case Info::ResourceTypeImage:
+        case Info::ResourceTypeFavicon: return "image";
+        case Info::ResourceTypeFontResource: return "font";
+        case Info::ResourceTypeObject:
+        case Info::ResourceTypePluginResource: return "object";
+        case Info::ResourceTypeMedia: return "media";
+        case Info::ResourceTypeXhr: return "xmlhttprequest";
+        case Info::ResourceTypePing: return "ping";
+        case Info::ResourceTypeCspReport: return "csp_report";
+        case Info::ResourceTypeWebSocket: return "websocket";
+        default: return "other";
+        }
+    }
+
     // Site uyumluluk kuralları: bazı siteler QtWebEngine tabanlı tarayıcıları adıyla reddeder.
     // qutebrowser'ın varsayılan "site_specific_quirks" listesiyle aynı yaklaşım
     // (qutebrowser/browser/webengine/webenginesettings.py, issue #5182). Kural sayfanın
@@ -346,6 +380,24 @@ void watchWebSurface(QQuickWindow *window) {
     if (window) {
         new WebSurfaceWatcher(window);
         installGracefulQuit(window);
+    }
+}
+
+// showFullScreen()/showMaximized() öbür durumu siler: Wayland'da tam ekrandan dönen büyütülmüş pencere
+// küçük boyutta kalıyordu. Yalnız tam ekran biti değişince pencere yöneticisi eski boyuta kendisi döner.
+void setWindowFullScreen(QQuickWindow *window, bool enabled) {
+    if (window) {
+        window->setWindowStates(window->windowStates().setFlag(Qt::WindowFullScreen, enabled));
+    }
+}
+
+void sendPopoutKey(QQuickWindow *window) {
+    QPointer<QQuickItem> item(window ? window->activeFocusItem() : nullptr);
+    for (auto type : {QEvent::KeyPress, QEvent::KeyRelease}) {
+        if (item) {
+            QKeyEvent event(type, Qt::Key_F24, Qt::NoModifier);
+            QCoreApplication::sendEvent(item, &event);
+        }
     }
 }
 
