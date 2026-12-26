@@ -2853,8 +2853,19 @@ ApplicationWindow {
                     maskEnabled: window.focusLayout
                     maskSource: glassMask
                 }
+                // Cam yalnız altındaki görüntü değişince yenilenir; sayfa dururken pencere boşuna çizilmez.
+                Connections {
+                    target: browserChrome.glassActive ? window.active : null
+                    function onSurfaceTouched() { if (!glassTick.running) glassTick.start() }
+                }
+                Connections {
+                    target: window
+                    function onActiveChanged() { if (browserChrome.glassActive) glassTick.restart() }
+                }
+                Timer { id: glassTick; interval: 60; onTriggered: glassSource.scheduleUpdate() }
+                // Kaydırmadan değişen sayfalar (video, animasyon) için seyrek yenileme.
                 Timer {
-                    interval: 125
+                    interval: 3000
                     repeat: true
                     running: browserChrome.glassActive && Qt.application.state === Qt.ApplicationActive
                     onTriggered: glassSource.scheduleUpdate()

@@ -147,8 +147,13 @@ Item {
             request.openIn(web.item)
     }
 
+    // Sayfanın görüntüsü değişmiş olabilir (kaydırma, yükleme): cam efekti ve önizleme yalnız o zaman yenilenir.
+    signal surfaceTouched()
+    property bool paintedSincePreview: true
+    onSurfaceTouched: paintedSincePreview = true
+
     function capturePreview() {
-        if (!hostWindow.tabPreviews || authTab || !visible || home ||
+        if (!hostWindow.tabPreviews || authTab || !visible || home || (preview && !paintedSincePreview && previewAddress === address) ||
             !web.item || web.item.width < 240 || previewPending ||
             (previewAddress === address && Date.now() - previewAt < 8000))
             return
@@ -159,6 +164,7 @@ Item {
                 page.preview = result
                 page.previewAddress = snapAddress
                 page.previewAt = Date.now()
+                page.paintedSincePreview = false
             }
         }, Qt.size(320, 180))
     }
@@ -214,6 +220,55 @@ Item {
                 webChannel: credentialChannel.item
 
                 property bool recoveringRenderer: false
+                onScrollPositionChanged: page.surfaceTouched()
+                onContentsSizeChanged: page.surfaceTouched()
+                onLoadProgressChanged: page.surfaceTouched()
+
+                // Pencere büyürken motorun yeni karesi birkaç kare geriden gelir; aradaki şeritte motor eski
+                // kareden artık gösterir. Şerit, yeni kare gelene kadar sayfa zeminiyle örtülür.
+                property real drawnWidth: 0
+                property real drawnHeight: 0
+                property var recentSizes: []
+                onWidthChanged: trackSize()
+                onHeightChanged: trackSize()
+                function trackSize() {
+                    if (width > 0 && height > 0 && (width > drawnWidth || height > drawnHeight)) growth.running = true
+                    drawnWidth = Math.min(drawnWidth, width)
+                    drawnHeight = Math.min(drawnHeight, height)
+                }
+                FrameAnimation {
+                    id: growth
+                    running: false
+                    onTriggered: {
+                        const now = Date.now()
+                        const sizes = webView.recentSizes
+                        sizes.push({ at: now, w: webView.width, h: webView.height })
+                        while (sizes.length > 1 && sizes[1].at <= now - 50) sizes.shift()
+                        if (sizes[0].at > now - 50) return
+                        webView.drawnWidth = Math.min(webView.width, sizes[0].w)
+                        webView.drawnHeight = Math.min(webView.height, sizes[0].h)
+                        if (webView.drawnWidth === webView.width && webView.drawnHeight === webView.height) {
+                            webView.recentSizes = []
+                            stop()
+                        }
+                    }
+                }
+                Rectangle {
+                    z: 10
+                    x: webView.drawnWidth
+                    width: webView.width - x
+                    height: webView.height
+                    visible: growth.running && width > 0
+                    color: webView.backgroundColor
+                }
+                Rectangle {
+                    z: 10
+                    y: webView.drawnHeight
+                    width: webView.width
+                    height: webView.height - y
+                    visible: growth.running && height > 0
+                    color: webView.backgroundColor
+                }
 
                 function hideGenericAds(seen) {
                     const selectors = page.hostWindow.api.adblock_generic_selectors(url.toString(), seen)

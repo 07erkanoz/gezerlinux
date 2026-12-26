@@ -118,8 +118,14 @@
     const generic = data.generic && window === window.top;
     const seenClasses = new Set(), seenIds = new Set();
     let classes = [], ids = [];
+    // Aynı class metni tekrar tekrar gelir: ayrıştırmadan önce metnin kendisine bakılır.
+    const seenText = new Set();
     const collect = (el) => {
         if (el.id && !seenIds.has(el.id)) { seenIds.add(el.id); ids.push(el.id); }
+        const text = el.getAttribute("class");
+        if (!text || seenText.has(text)) return;
+        if (seenText.size > 20000) seenText.clear();
+        seenText.add(text);
         for (const c of el.classList || [])
             if (!seenClasses.has(c)) { seenClasses.add(c); classes.push(c); }
     };

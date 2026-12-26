@@ -13,6 +13,7 @@
 #include <QtNetwork/QNetworkCookie>
 #include <QtWebEngineCore/QWebEngineCookieStore>
 #include <QtGui/QKeyEvent>
+#include <QtGui/QSurfaceFormat>
 #include <QtQuick/QQuickItem>
 #include <QtQuick/QQuickWindow>
 #include <QtWebEngineCore/QWebEngineUrlRequestInfo>
@@ -374,6 +375,12 @@ void installTurkishTranslations() {
 
 void prepareWindows() {
     QQuickWindow::setDefaultAlphaBuffer(true);
+    // Kare sunumu arayüz iş parçacığını bekletmesin: varsayılan aralıkta (1) pencere boyutlanırken
+    // zamanın çoğu eglSwapBuffers'ta geçiyor, sayfa pencerenin gerisinde kalıyordu. Çizim hızını
+    // zaten Wayland'ın kare bildirimi belirler; yırtılma olmaz.
+    auto format = QSurfaceFormat::defaultFormat();
+    format.setSwapInterval(0);
+    QSurfaceFormat::setDefaultFormat(format);
 }
 
 void watchWebSurface(QQuickWindow *window) {

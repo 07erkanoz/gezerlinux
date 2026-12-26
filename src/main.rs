@@ -24,16 +24,15 @@ fn configure_chromium() {
     // Not: "--process-per-site" aynı sitenin bütün sekmelerini tek işleme koyar; Amazon gibi ağır sitelerde
     // orta tıkla açılan sekmeler birbirini yavaşlattığı için kullanılmaz. Bellek, sekme uyutmayla korunur.
     let mut flags = vec![
-        // Sayfa çizimi GPU'da: kaydırma ve animasyonlar akıcı.
-        "--enable-gpu-rasterization",
-        "--enable-zero-copy",
+        // "--enable-gpu-rasterization" ve "--enable-zero-copy" verilmez: motor uygun kartlarda GPU çizimini
+        // kendisi açar; zorlamak pencere boyutlanırken sayfayı belirgin geride bırakıyordu.
         // Donanım video çözme (VA-API): video izlerken işlemci yükü düşer.
         "--enable-features=VaapiVideoDecodeLinuxGL,VaapiVideoDecoder,BackForwardCache",
         // Otomasyon izi bırakmasın (navigator.webdriver): Google girişi bunu robot sayar.
         "--disable-blink-features=AutomationControlled",
     ];
     if env::var_os("GEZER_SAFE_GPU").is_some() {
-        flags.retain(|f| !f.contains("gpu") && !f.contains("zero-copy") && !f.contains("Vaapi"));
+        flags.retain(|f| !f.contains("Vaapi"));
     }
     // SAFETY: tek iş parçacıklıyken, Qt ve Chromium başlamadan önce çağrılır.
     unsafe { env::set_var("QTWEBENGINE_CHROMIUM_FLAGS", flags.join(" ")) };
